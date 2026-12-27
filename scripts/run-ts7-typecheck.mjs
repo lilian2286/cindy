@@ -1,4 +1,4 @@
-import { acquireLocalWorkBudget, isWorkBudgetCI } from './shared/local-work-budget.mjs';
+import { acquireLocalWorkBudget, isWorkBudgetCI, resolveSharedLockRoot } from './shared/local-work-budget.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_POLL_MS = 250;
+const CLAIM_STALE_MS = 5_000;
 const HIGH_MEM_THRESHOLD_BYTES = 48 * 1024 ** 3;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
@@ -33,6 +34,8 @@ const CGROUP_MEMORY_LIMIT_PATHS = [
 ];
 const CGROUP_RESERVE_DEFAULT_MB = 4096;
 const CGROUP_BUDGET_MIN_MB = 2048;
+const FREE_MEM_RESERVE_MB = 2048;
+const FREE_MEM_FLOOR_MB = 4096;
 
 function readSelfCgroupRelativePaths(readFile = fs.readFileSync) {
   const paths = [];
@@ -87,15 +90,33 @@ export function resolveEffectiveMemBytes(
   return Math.max(0, Math.min(totalMemBytes, cgroupBytes));
 }
 
-export function capGoMemLimitMb(limitMb, env = process.env, hostMemBytes = null) {
+export function capGoMemLimitMb(limitMb, env = process.env, hostMemBytes = null, freeMemBytes = null) {
   if (!limitMb || limitMb <= 0) return limitMb;
   if (env.CINDY_TYPECHECK_IGNORE_CGROUP === '1') return limitMb;
-  if (!Number.isFinite(hostMemBytes) || hostMemBytes === null || hostMemBytes <= 0) return limitMb;
-  const reserveRaw = parseNonNegativeInt(env.CINDY_TYPECHECK_RESERVE_MB);
-  const reserveMb = reserveRaw !== null && reserveRaw > 0 ? reserveRaw : CGROUP_RESERVE_DEFAULT_MB;
-  const budgetMb = Math.floor(hostMemBytes / (1024 * 1024)) - reserveMb;
-  if (!Number.isFinite(budgetMb)) return limitMb;
-  return Math.min(limitMb, Math.max(CGROUP_BUDGET_MIN_MB, budgetMb));
+  let capped = limitMb;
+  if (Number.isFinite(hostMemBytes) && hostMemBytes !== null && hostMemBytes > 0) {
+    const reserveRaw = parseNonNegativeInt(env.CINDY_TYPECHECK_RESERVE_MB);
+    const reserveMb = reserveRaw !== null && reserveRaw > 0 ? reserveRaw : CGROUP_RESERVE_DEFAULT_MB;
+    const budgetMb = Math.floor(hostMemBytes / (1024 * 1024)) - reserveMb;
+    if (Number.isFinite(budgetMb)) {
+      capped = Math.min(capped, Math.max(CGROUP_BUDGET_MIN_MB, budgetMb));
+    }
+  }
+  if (
+    !parseNonNegativeInt(env.CINDY_TYPECHECK_MEM_LIMIT_MB) &&
+    Number.isFinite(freeMemBytes) &&
+    freeMemBytes !== null &&
+    freeMemBytes > 0
+  ) {
+    const freeReserveRaw = parseNonNegativeInt(env.CINDY_TYPECHECK_FREE_RESERVE_MB);
+    const freeReserveMb = freeReserveRaw !== null && freeReserveRaw > 0 ? freeReserveRaw : FREE_MEM_RESERVE_MB;
+    const freeBudgetMb = Math.floor(freeMemBytes / (1024 * 1024)) - freeReserveMb;
+    if (Number.isFinite(freeBudgetMb)) {
+      const floorMb = Math.min(capped, FREE_MEM_FLOOR_MB);
+      capped = Math.min(capped, Math.max(floorMb, freeBudgetMb));
+    }
+  }
+  return capped;
 }
 
 export function resolveGoMaxProcs(env = process.env, cores = os.availableParallelism()) {
@@ -106,21 +127,21 @@ export function resolveGoMaxProcs(env = process.env, cores = os.availableParalle
   return String(Math.max(2, Math.floor(cores / 2)));
 }
 
-export function resolveGoMemLimit(env = process.env, limitMb, hostMemBytes = null) {
+export function resolveGoMemLimit(env = process.env, limitMb, hostMemBytes = null, freeMemBytes = null) {
   if (env.GOMEMLIMIT) return undefined;
   const explicit = parseNonNegativeInt(env.CINDY_TYPECHECK_MEM_LIMIT_MB);
   const requestedMb = explicit !== null && explicit > 0 ? explicit : limitMb;
-  const effectiveMb = capGoMemLimitMb(requestedMb, env, hostMemBytes);
+  const effectiveMb = capGoMemLimitMb(requestedMb, env, hostMemBytes, freeMemBytes);
   if (!effectiveMb || effectiveMb <= 0) return undefined;
   return `${effectiveMb}MiB`;
 }
 
 export function buildTs7Env(
   baseEnv = process.env,
-  { limitMb, cores = os.availableParallelism(), hostMemBytes = null } = {},
+  { limitMb, cores = os.availableParallelism(), hostMemBytes = null, freeMemBytes = null } = {},
 ) {
   const env = { ...baseEnv, NODE_OPTIONS: '' };
-  const memLimit = resolveGoMemLimit(baseEnv, limitMb, hostMemBytes);
+  const memLimit = resolveGoMemLimit(baseEnv, limitMb, hostMemBytes, freeMemBytes);
   if (memLimit) env.GOMEMLIMIT = memLimit;
   const maxProcs = resolveGoMaxProcs(baseEnv, cores);
   if (maxProcs) env.GOMAXPROCS = maxProcs;
@@ -181,9 +202,36 @@ function reclaimSlot(slotPath, isPidAlive) {
   }
 }
 
+function reclaimAbandonedClaims(lockDir, isPidAlive, now = Date.now) {
+  let entries;
+  try {
+    entries = fs.readdirSync(lockDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const cutoff = now() - CLAIM_STALE_MS;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith('claim-')) continue;
+    const claimPath = path.join(lockDir, entry.name);
+    let mtimeMs;
+    try {
+      mtimeMs = fs.statSync(claimPath).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (mtimeMs > cutoff) continue;
+    reclaimSlot(claimPath, isPidAlive);
+  }
+}
+
+export function resolveTypecheckLockDir(env = process.env) {
+  return path.join(resolveSharedLockRoot(env), 'cindy-typecheck-locks');
+}
+
 export function acquireConcurrencySlot({
   maxSlots = resolveLocalConcurrency(),
-  lockDir = path.join(os.tmpdir(), 'cindy-typecheck-locks'),
+  env = process.env,
+  lockDir = resolveTypecheckLockDir(env),
   label = 'typecheck',
   pid = process.pid,
   isPidAlive = defaultIsPidAlive,
@@ -197,6 +245,7 @@ export function acquireConcurrencySlot({
   }
 
   fs.mkdirSync(lockDir, { recursive: true });
+  reclaimAbandonedClaims(lockDir, isPidAlive, now);
   const prepared = fs.mkdtempSync(path.join(lockDir, 'claim-'));
   const owner = `${pid}-${randomUUID()}`;
   const waitStart = now();
@@ -244,24 +293,29 @@ export async function runTs7Typecheck({
   lockOptions = {},
 } = {}) {
   const tsc = resolveTs7Bin();
-  const hostMemBytes = isCiEnv(env) ? null : resolveEffectiveMemBytes();
-  const childEnv = buildTs7Env(env, { limitMb, hostMemBytes });
+  const ci = isCiEnv(env);
+  const hostMemBytes = ci ? null : resolveEffectiveMemBytes();
   const maxSlots = lockOptions.maxSlots ?? resolveLocalConcurrency(env, hostMemBytes ?? undefined);
-  const slot = acquireConcurrencySlot({ ...lockOptions, maxSlots, label });
+  const slot = acquireConcurrencySlot({ env, ...lockOptions, maxSlots, label });
 
   const cleanup = () => slot.release();
   process.once('exit', cleanup);
 
   let budget;
   try {
+    const requestedProcs = parseNonNegativeInt(resolveGoMaxProcs(env)) || 1;
     if (maxSlots > 0 && !tscArgs.some(arg => ['--watch', '-w'].includes(arg))) {
       budget = await acquireLocalWorkBudget({
         label: 'typecheck',
-        requested: parseNonNegativeInt(childEnv.GOMAXPROCS) || 1,
+        requested: requestedProcs,
         env,
         onWait: () => console.error('[typecheck] 正在等待本机其他测试或编译释放并发额度…'),
       });
-      if (!env.GOMAXPROCS && !env.CINDY_TYPECHECK_MAX_PROCS) childEnv.GOMAXPROCS = String(budget.workers);
+    }
+    const freeMemBytes = ci ? null : os.freemem();
+    const childEnv = buildTs7Env(env, { limitMb, hostMemBytes, freeMemBytes });
+    if (budget && !env.GOMAXPROCS && !env.CINDY_TYPECHECK_MAX_PROCS) {
+      childEnv.GOMAXPROCS = String(budget.workers);
     }
     const run = spawnSync(process.execPath, [tsc, ...tscArgs], {
       cwd,

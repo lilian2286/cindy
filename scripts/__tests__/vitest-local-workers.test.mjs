@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { acquireLocalWorkBudget, localWorkCapacity } from '../shared/local-work-budget.mjs';
+import { acquireLocalWorkBudget, localWorkCapacity, resolveSharedLockRoot } from '../shared/local-work-budget.mjs';
 import { vitestWorkBudget } from '../shared/vitest-work-budget.mjs';
 
 import {
@@ -484,4 +484,45 @@ test('closing Vitest cancels queued work without reporting a second close failur
   vitestWorkBudget({ env: {}, acquire }).configureVitest({ vitest: { config, onClose(fn) { close = fn; } } });
   const pending = config.reporters[0].onTestRunStart(['one']);
   await Promise.all([assert.rejects(pending, { name: 'AbortError' }), close()]);
+});
+
+test('resolveSharedLockRoot unifies isolated acp-temp agent sessions while respecting sandboxes and overrides', () => {
+  assert.equal(
+    resolveSharedLockRoot(
+      {
+        TEMP: 'C:\\Users\\dev\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-xyz',
+        LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local',
+      },
+      { platform: 'win32', homedir: () => 'C:\\Users\\dev' },
+    ),
+    path.join('C:\\Users\\dev\\AppData\\Local', 'Temp'),
+  );
+  assert.equal(
+    resolveSharedLockRoot(
+      { TEMP: 'C:\\Users\\dev\\AppData\\Local\\Temp\\cindy-iso-node-cli-123' },
+      { platform: 'win32', homedir: () => 'C:\\Users\\dev' },
+    ),
+    'C:\\Users\\dev\\AppData\\Local\\Temp\\cindy-iso-node-cli-123',
+  );
+  assert.equal(
+    resolveSharedLockRoot(
+      { TEMP: 'C:\\Users\\dev\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-xyz\\cindy-iso-node-cli-123' },
+      { platform: 'win32', homedir: () => 'C:\\Users\\dev' },
+    ),
+    'C:\\Users\\dev\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-xyz\\cindy-iso-node-cli-123',
+  );
+  assert.equal(
+    resolveSharedLockRoot(
+      { TMPDIR: '/home/dev/.config/orca/acp-temp/antigravity/run-xyz' },
+      { platform: 'linux', homedir: () => '/home/dev' },
+    ),
+    '/tmp',
+  );
+  assert.equal(
+    resolveSharedLockRoot(
+      { CINDY_LOCK_ROOT: '/custom/lock-root', TMPDIR: '/home/dev/acp-temp/run-1' },
+      { platform: 'linux' },
+    ),
+    '/custom/lock-root',
+  );
 });

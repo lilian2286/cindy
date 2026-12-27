@@ -6,6 +6,29 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const GiB = 1024 ** 3;
 const CLAIM = /^([1-9]\d*)-[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/;
+const ISOLATED_AGENT_TEMP = /(?:^|[\\/])acp-temp[\\/][^\\/]+(?:[\\/]run-[^\\/]+)?[\\/]?$/i;
+
+export function resolveSharedLockRoot(
+  env = process.env,
+  {
+    platform = process.platform,
+    tmpdir = () => os.tmpdir(),
+    homedir = () => os.homedir(),
+  } = {},
+) {
+  const explicit = env.CINDY_LOCK_ROOT?.trim();
+  if (explicit) return explicit;
+  const candidate = (platform === 'win32'
+    ? env.TEMP || env.TMP || env.TMPDIR
+    : env.TMPDIR || env.TMP || env.TEMP)?.trim() || tmpdir();
+  if (!ISOLATED_AGENT_TEMP.test(candidate)) return candidate;
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim();
+    if (localAppData) return path.join(localAppData, 'Temp');
+    return path.join(homedir(), 'AppData', 'Local', 'Temp');
+  }
+  return '/tmp';
+}
 
 export function isWorkBudgetCI(env = process.env) {
   return [env.CI, env.GITHUB_ACTIONS].some(value => value && !/^(0|false|)$/i.test(value.trim()));
@@ -80,7 +103,7 @@ export async function acquireLocalWorkBudget({
   signal,
   onWait,
   env = process.env,
-  lockDir = path.join(os.tmpdir(), 'cindy-work-v1-' + (process.getuid?.() ?? 'local')),
+  lockDir = path.join(resolveSharedLockRoot(env), 'cindy-work-v1-' + (process.getuid?.() ?? 'local')),
   capacity = localWorkCapacity,
 } = {}) {
   signal?.throwIfAborted();

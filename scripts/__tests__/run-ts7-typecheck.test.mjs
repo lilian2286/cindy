@@ -17,6 +17,7 @@ import {
   resolveGoMemLimit,
   resolveLocalConcurrency,
   resolveTs7Bin,
+  resolveTypecheckLockDir,
 } from '../run-ts7-typecheck.mjs';
 import {
   HEAP_LIMIT_MB,
@@ -106,6 +107,37 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
       { limitMb: 12288, cores: 12, hostMemBytes: 12 * GiB },
     );
     assert.equal(cappedEnv.GOMEMLIMIT, '8192MiB');
+  });
+
+  it('tightens default GOMEMLIMIT under low free memory without overriding explicit limits', () => {
+    const GiB = 1024 ** 3;
+    assert.equal(capGoMemLimitMb(12288, {}, 32 * GiB, 20 * GiB), 12288);
+    assert.equal(capGoMemLimitMb(12288, {}, 32 * GiB, 9 * GiB), 7168);
+    assert.equal(capGoMemLimitMb(12288, {}, 32 * GiB, 3 * GiB), 4096);
+    assert.equal(capGoMemLimitMb(12288, {}, 6 * GiB, 2 * GiB), 2048);
+    assert.equal(capGoMemLimitMb(12288, { CINDY_TYPECHECK_FREE_RESERVE_MB: '3072' }, 32 * GiB, 10 * GiB), 7168);
+    assert.equal(resolveGoMemLimit({}, 12288, 32 * GiB, 9 * GiB), '7168MiB');
+    assert.equal(resolveGoMemLimit({ CINDY_TYPECHECK_MEM_LIMIT_MB: '10240' }, 12288, 32 * GiB, 4 * GiB), '10240MiB');
+    assert.equal(
+      buildTs7Env({}, { limitMb: 12288, cores: 16, hostMemBytes: 32 * GiB, freeMemBytes: 8 * GiB }).GOMEMLIMIT,
+      '6144MiB',
+    );
+  });
+
+  it('shares the machine typecheck lock directory across isolated acp-temp agent sessions', () => {
+    const isolatedEnv = process.platform === 'win32'
+      ? {
+          TEMP: 'C:\\Users\\admin\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-abc123',
+          LOCALAPPDATA: 'C:\\Users\\admin\\AppData\\Local',
+        }
+      : { TMPDIR: '/Users/dev/Library/Application Support/orca/acp-temp/antigravity/run-abc123' };
+    const normalEnv = process.platform === 'win32'
+      ? {
+          TEMP: 'C:\\Users\\admin\\AppData\\Local\\Temp',
+          LOCALAPPDATA: 'C:\\Users\\admin\\AppData\\Local',
+        }
+      : { TMPDIR: '/tmp' };
+    assert.equal(resolveTypecheckLockDir(isolatedEnv), resolveTypecheckLockDir(normalEnv));
   });
 
   it('keeps explicit memory caps below the budget floor and takes the strictest cgroup ancestor limit', () => {
@@ -287,6 +319,23 @@ describe('acquireConcurrencySlot', () => {
     assert.equal(notices.length, 1);
     assert.match(notices[0], /desktop:main/);
     waiter.release();
+  });
+
+  it('cleans up abandoned claim directories left by dead processes', () => {
+    const lockDir = makeTempDir();
+    const deadClaim = path.join(lockDir, 'claim-dead123');
+    fs.mkdirSync(deadClaim);
+    fs.writeFileSync(path.join(deadClaim, '999999-abcdef'), '');
+    const stale = new Date(Date.now() - 60_000);
+    fs.utimesSync(deadClaim, stale, stale);
+    const slot = acquireConcurrencySlot({
+      maxSlots: 1,
+      lockDir,
+      pid: 303,
+      isPidAlive: (pid) => pid === 303,
+    });
+    assert.equal(fs.existsSync(deadClaim), false);
+    slot.release();
   });
 });
 

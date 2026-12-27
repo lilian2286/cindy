@@ -1,3 +1,12 @@
+export function resolveSharedLockRoot(
+  env?: NodeJS.ProcessEnv,
+  options?: {
+    platform?: NodeJS.Platform;
+    tmpdir?: () => string;
+    homedir?: () => string;
+  },
+): string;
+
 export function isWorkBudgetCI(env?: NodeJS.ProcessEnv): boolean;
 
 export function localWorkCapacity(options?: {
