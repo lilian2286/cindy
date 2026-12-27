@@ -22237,8 +22237,14 @@
         "devices": "按设备查看",
         "moreDevices": "更多设备",
         "deviceBar": "设备标签栏",
-        "barShown": "显示",
+        "railShown": "左侧窄轨",
+        "barShown": "顶部标签",
         "barHidden": "隐藏"
+      },
+      "deviceRail": {
+        "ariaLabel": "设备列表",
+        "allShort": "全部",
+        "localShort": "本机"
       },
       "locateCurrentSession": "定位当前任务",
       "foldAll": {

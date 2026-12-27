@@ -37,6 +37,7 @@ import {
   Globe,
   Info,
   Lightbulb,
+  PanelLeft,
   PanelTop,
   SlidersHorizontal,
   Timer,
@@ -197,8 +198,9 @@ const MAIN_VIEW_OPTIONS: ReadonlyArray<Option<SidebarMainViewMode>> = [
 ];
 
 const DEVICE_VIEW_OPTIONS: ReadonlyArray<Option<SidebarDeviceView>> = [
-  { value: 'list', labelKey: 'ccAgent.sidebar.deviceView.barHidden', Icon: List },
+  { value: 'rail', labelKey: 'ccAgent.sidebar.deviceView.railShown', Icon: PanelLeft },
   { value: 'devices', labelKey: 'ccAgent.sidebar.deviceView.barShown', Icon: PanelTop },
+  { value: 'list', labelKey: 'ccAgent.sidebar.deviceView.barHidden', Icon: List },
 ];
 
 const TASK_LIST_MODE_OPTIONS: ReadonlyArray<{ value: TaskListMode; Icon: LucideIcon }> = [
@@ -1238,7 +1240,7 @@ export function SidebarFilterPopover({
                   <MenuSubRow
                     label={t('ccAgent.sidebar.deviceView.deviceBar')}
                     value={optionLabel(DEVICE_VIEW_OPTIONS, view, t)}
-                    valueEmphasized={view === 'devices'}
+                    valueEmphasized={view !== 'list'}
                     Icon={Monitor}
                   >
                     {DEVICE_VIEW_OPTIONS.map((option) => (

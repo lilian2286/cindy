@@ -48,6 +48,7 @@ import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModa
 
 interface UserInfoSectionProps {
   isCollapsed: boolean;
+  hideDeviceIndicator?: boolean;
   onOpenUpdateNotice?: () => void;
 }
 
@@ -79,7 +80,11 @@ function AccountMenuAvatar({ account }: { account: DesktopSavedAccount }) {
   );
 }
 
-export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSectionProps) {
+export function UserInfoSection({
+  isCollapsed,
+  hideDeviceIndicator = false,
+  onOpenUpdateNotice,
+}: UserInfoSectionProps) {
   const { user, mode, dataOwnerId, isCanary, listAccounts, syncAccounts, switchAccount } =
     useAuth();
   const confirmDialog = useOptionalConfirmDialog();
@@ -533,7 +538,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
         )}
 
         {remoteAvailable ? (
-          <DeviceConnectionIndicator variant="sidebar" />
+          !hideDeviceIndicator && <DeviceConnectionIndicator variant="sidebar" />
         ) : (
           mobileDownloadEntry
         )}

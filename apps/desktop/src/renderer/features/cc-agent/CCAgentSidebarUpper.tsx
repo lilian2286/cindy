@@ -67,7 +67,11 @@ import {
 } from '../../../shared/appShortcuts';
 import { WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT } from '../../../shared/workLouderCodex';
 import { setSessionOrdinalBadges } from './sidebar/sessionOrdinalBadges';
-import { useOwnTopNavScrollableRows, useSidebarCollapsedState } from '../feature-context';
+import {
+  useOwnTopNavScrollableRows,
+  useRegisterSidebarLeftRail,
+  useSidebarCollapsedState,
+} from '../feature-context';
 import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/SidebarTopNav';
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { shouldIgnoreSidebarBlankContextMenu } from './sidebar/sidebarBlankContextMenu';
@@ -77,6 +81,7 @@ import { useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
+import { DeviceRail } from './sidebar/DeviceRail';
 import { useSidebarDeviceView } from './sidebar/deviceViewPrefs';
 import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
@@ -1609,8 +1614,9 @@ function ExpandedView({
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
+  const deviceViewShowsLamps = deviceView === 'rail' || deviceView === 'devices';
   const deviceLampSessions = useMemo(() => {
-    if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
+    if (!deviceViewShowsLamps || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
     const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
       .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
@@ -1625,7 +1631,7 @@ function ExpandedView({
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [deviceView, taskListMode, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
+  }, [deviceViewShowsLamps, taskListMode, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
     hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const scopeInboxSessions = useCallback((selection: typeof selectedMachineId) => {
@@ -2144,7 +2150,7 @@ function ExpandedView({
   }, [teammatesElsewhere, hiddenProjectKeys, projectKeyScope,
     inboxFilter, inboxProjectComparisonKeys]);
   const inboxSessions = useMemo(() => selectInboxRows(inboxGroups), [selectInboxRows, inboxGroups]);
-  const inboxLampsShown = taskListMode === 'inbox' && deviceView === 'devices';
+  const inboxLampsShown = taskListMode === 'inbox' && deviceViewShowsLamps;
   const lampsNeedOtherDevices = inboxLampsShown && selectedMachineId !== MACHINE_ALL;
   const lampScopeSessions = useMemo(
     () => lampsNeedOtherDevices ? scopeInboxSessions(MACHINE_ALL) : statusIndependentSidebarSessions,
@@ -2278,6 +2284,8 @@ function ExpandedView({
     });
 
   const deviceGroupingAvailable = (remoteDeviceIndex?.size ?? 0) > 0;
+  const singleMachineSelected =
+    selectedMachineId !== MACHINE_ALL && selectedMachineId.length === 1;
 
   const unsettledRemoteDeviceIds = new Set(
     [...remoteSessionBootstrapLoadingDevices, ...remoteSessionBootstrapFailures].map(
@@ -2287,6 +2295,7 @@ function ExpandedView({
   const hasTaskListContent =
     (deviceGroupingAvailable &&
       filter.groupDevice &&
+      !singleMachineSelected &&
       hasSettledOnlineDeviceSection(
         remoteDeviceIndex,
         selectedMachineId,
@@ -2788,6 +2797,15 @@ function ExpandedView({
   const handleCreateProject = useStableCallback((target: DialogueDeviceTarget | null) =>
     setCreatingProject({ target }),
   );
+  const showDeviceRail = !railCollapsed && deviceView === 'rail' && switcherDevices.length > 0;
+  const deviceRailNode = useMemo(
+    () =>
+      showDeviceRail ? (
+        <DeviceRail lamps={deviceLamps} onCreateProject={handleCreateProject} />
+      ) : null,
+    [showDeviceRail, deviceLamps, handleCreateProject],
+  );
+  useRegisterSidebarLeftRail(deviceRailNode);
 
   useEffect(() => {
     const stopImports = startProjectImportsSubscription();

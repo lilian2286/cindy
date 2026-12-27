@@ -22386,8 +22386,14 @@
         "devices": "Nach Gerät",
         "moreDevices": "Weitere Geräte",
         "deviceBar": "Geräteleiste",
-        "barShown": "Einblenden",
+        "railShown": "Linke Leiste",
+        "barShown": "Obere Leiste",
         "barHidden": "Ausblenden"
+      },
+      "deviceRail": {
+        "ariaLabel": "Geräte",
+        "allShort": "Alle",
+        "localShort": "Lokal"
       },
       "locateCurrentSession": "Aktuelle Aufgabe finden",
       "foldAll": {

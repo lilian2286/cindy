@@ -22237,8 +22237,14 @@
         "devices": "기기별로 보기",
         "moreDevices": "기기 더 보기",
         "deviceBar": "기기 탭 바",
-        "barShown": "표시",
+        "railShown": "왼쪽 레일",
+        "barShown": "상단 바",
         "barHidden": "숨기기"
+      },
+      "deviceRail": {
+        "ariaLabel": "기기 목록",
+        "allShort": "전체",
+        "localShort": "로컬"
       },
       "locateCurrentSession": "현재 작업 찾기",
       "foldAll": {

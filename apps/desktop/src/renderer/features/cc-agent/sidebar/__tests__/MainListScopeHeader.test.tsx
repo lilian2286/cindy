@@ -109,13 +109,15 @@ function renderScopeHeader(
     <DeviceViewChoice>
       {({ view, change }) => (
         <div role="radiogroup" aria-label="device-bar">
-          {(['list', 'devices'] as const).map((value) => (
+          {(['rail', 'devices', 'list'] as const).map((value) => (
             <button
               key={value}
               type="button"
               role="radio"
               aria-checked={view === value}
-              aria-label={value === 'list' ? 'bar-hidden' : 'bar-shown'}
+              aria-label={
+                value === 'rail' ? 'rail-shown' : value === 'devices' ? 'bar-shown' : 'bar-hidden'
+              }
               onClick={() => change(value)}
             />
           ))}
@@ -166,6 +168,7 @@ function device(deviceId: string, patch: Partial<SwitcherDevice> = {}): Switcher
 }
 const viewSwitch = () => screen.queryByRole('radiogroup', { name: 'device-bar' });
 const chipStrip = () => screen.queryByRole('group', { name: 'ccAgent.sidebar.deviceView.devices' });
+const leftRail = () => screen.getByRole('radio', { name: 'rail-shown' });
 const byDevice = () => screen.getByRole('radio', { name: 'bar-shown' });
 const oneList = () => screen.getByRole('radio', { name: 'bar-hidden' });
 
@@ -219,11 +222,22 @@ describe('MainListScopeHeader device view', () => {
     expect(chipStrip()).toBeNull();
   });
 
-  it('offers the device bar for several devices and defaults to hidden', () => {
+  it('offers the device view choice for several devices and defaults to left rail', () => {
     mocks.devices = [device('mbp')];
     renderScopeHeader();
     expect(viewSwitch()).not.toBeNull();
-    expect(oneList().getAttribute('aria-checked')).toBe('true');
+    expect(leftRail().getAttribute('aria-checked')).toBe('true');
+    expect(chipStrip()).toBeNull();
+  });
+
+  it('switching to left rail preserves the current machine selection and remembers the choice', () => {
+    mocks.devices = [device('mbp'), device('studio')];
+    mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
+    mocks.selectedDeviceId = ['studio'];
+    renderScopeHeader();
+    fireEvent.click(leftRail());
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.storage.get(DEVICE_VIEW_KEY)).toBe('rail');
     expect(chipStrip()).toBeNull();
   });
 

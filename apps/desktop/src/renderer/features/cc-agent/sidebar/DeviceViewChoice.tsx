@@ -42,7 +42,7 @@ function DeviceViewChoiceRow({
           selectableDeviceIds(devices),
         ),
       );
-    } else {
+    } else if (next === 'list') {
       select(DEVICE_VIEW_EXIT_SELECTION);
     }
     ensureConversationListVisible();

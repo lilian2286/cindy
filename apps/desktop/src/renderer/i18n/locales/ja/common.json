@@ -22237,8 +22237,14 @@
         "devices": "デバイスごとに表示",
         "moreDevices": "その他のデバイス",
         "deviceBar": "デバイスバー",
-        "barShown": "表示",
+        "railShown": "左サイドレール",
+        "barShown": "上部バー",
         "barHidden": "非表示"
+      },
+      "deviceRail": {
+        "ariaLabel": "デバイス一覧",
+        "allShort": "すべて",
+        "localShort": "本機"
       },
       "locateCurrentSession": "現在のタスクを表示",
       "foldAll": {

@@ -22648,8 +22648,14 @@
         "devices": "Por dispositivo",
         "moreDevices": "Mais dispositivos",
         "deviceBar": "Barra de dispositivos",
-        "barShown": "Mostrar",
+        "railShown": "Barra lateral",
+        "barShown": "Barra superior",
         "barHidden": "Ocultar"
+      },
+      "deviceRail": {
+        "ariaLabel": "Dispositivos",
+        "allShort": "Todos",
+        "localShort": "Local"
       },
       "locateCurrentSession": "Localizar tarefa atual",
       "foldAll": {

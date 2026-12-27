@@ -7,12 +7,18 @@ import {
   writeSidebarOwnerStorage,
 } from '@/lib/sidebarOwnerStorage';
 
-export type SidebarDeviceView = 'list' | 'devices';
+export type SidebarDeviceView = 'rail' | 'devices' | 'list';
 
 const KEY = 'sidebar.deviceView.v1';
 
+export function sidebarDeviceViewUsesLamps(view: SidebarDeviceView): boolean {
+  return view === 'rail' || view === 'devices';
+}
+
 export function readSidebarDeviceView(ownerId: string | null): SidebarDeviceView {
-  return readSidebarOwnerStorage(KEY, ownerId) === 'devices' ? 'devices' : 'list';
+  const stored = readSidebarOwnerStorage(KEY, ownerId);
+  if (stored === 'devices' || stored === 'list' || stored === 'rail') return stored;
+  return 'rail';
 }
 
 let cached: { ownerId: string | null; view: SidebarDeviceView } | null = null;

@@ -22237,8 +22237,14 @@
         "devices": "分機而觀",
         "moreDevices": "餘機",
         "deviceBar": "分機籤列",
-        "barShown": "顯",
+        "railShown": "左軌",
+        "barShown": "頂籤",
         "barHidden": "隱"
+      },
+      "deviceRail": {
+        "ariaLabel": "諸機",
+        "allShort": "全",
+        "localShort": "本機"
       },
       "locateCurrentSession": "定位今差事",
       "foldAll": {

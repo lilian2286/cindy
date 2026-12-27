@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FeatureSidebarSlotProvider,
   useOwnTopNavScrollableRows,
+  useRegisterSidebarLeftRail,
   useRegisterSidebarUpper,
 } from '@/features/feature-context';
 import type { ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
@@ -55,7 +56,9 @@ vi.mock('../UpdateBanner', () => ({
 }));
 
 vi.mock('../UserInfoSection', () => ({
-  UserInfoSection: () => null,
+  UserInfoSection: ({ hideDeviceIndicator = false }: { hideDeviceIndicator?: boolean }) => (
+    <div data-testid="user-info-section" data-hide-device-indicator={String(hideDeviceIndicator)} />
+  ),
 }));
 
 vi.mock('@/components/title-bar/ChromeIconButton', () => ({
@@ -68,9 +71,20 @@ function UpperProbe() {
   return <div data-testid="sidebar-upper" />;
 }
 
-function RegisterUpper({ ownsTopNav = false }: { ownsTopNav?: boolean }) {
+function RegisterUpper({
+  ownsTopNav = false,
+  withLeftRail = false,
+}: {
+  ownsTopNav?: boolean;
+  withLeftRail?: boolean;
+}) {
   const upper = useMemo(() => <UpperProbe />, []);
+  const leftRail = useMemo(
+    () => (withLeftRail ? <div data-testid="registered-device-rail" /> : null),
+    [withLeftRail],
+  );
   useRegisterSidebarUpper(upper);
+  useRegisterSidebarLeftRail(leftRail);
   useOwnTopNavScrollableRows(ownsTopNav);
   return null;
 }
@@ -78,24 +92,29 @@ function RegisterUpper({ ownsTopNav = false }: { ownsTopNav?: boolean }) {
 interface HarnessProps {
   isCollapsed: boolean;
   isRail?: boolean;
+  width?: number;
   peekState?: SidebarPeekState | null;
   forceMountFeatureContent?: boolean;
   ownsTopNav?: boolean;
+  withLeftRail?: boolean;
 }
 
 function Harness({
   isCollapsed,
   isRail = false,
+  width,
   peekState = null,
   forceMountFeatureContent = false,
   ownsTopNav = false,
+  withLeftRail = false,
 }: HarnessProps) {
   return (
     <FeatureSidebarSlotProvider isCollapsed={peekState != null ? false : isCollapsed || isRail}>
-      <RegisterUpper ownsTopNav={ownsTopNav} />
+      <RegisterUpper ownsTopNav={ownsTopNav} withLeftRail={withLeftRail} />
       <Sidebar
         isCollapsed={isCollapsed}
         isRail={isRail}
+        width={width}
         peekState={peekState}
         forceMountFeatureContent={forceMountFeatureContent}
       />
@@ -479,5 +498,24 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
     act(() => { fireEvent.click(toggle()!); });
     expect(intro()).toBeNull();
+  });
+
+  it('mounts a registered left device rail in wide expanded mode and hides it on narrow fallback or rail collapse', () => {
+    mocks.isSecondaryWindow = false;
+    const view = render(<Harness isCollapsed={false} width={260} withLeftRail />);
+
+    expect(screen.getByTestId('registered-device-rail')).toBeTruthy();
+    expect(
+      screen.getByTestId('user-info-section').getAttribute('data-hide-device-indicator'),
+    ).toBe('true');
+
+    view.rerender(<Harness isCollapsed={false} width={200} withLeftRail />);
+    expect(screen.queryByTestId('registered-device-rail')).toBeNull();
+    expect(
+      screen.getByTestId('user-info-section').getAttribute('data-hide-device-indicator'),
+    ).toBe('false');
+
+    view.rerender(<Harness isCollapsed={false} isRail width={260} withLeftRail />);
+    expect(screen.queryByTestId('registered-device-rail')).toBeNull();
   });
 });

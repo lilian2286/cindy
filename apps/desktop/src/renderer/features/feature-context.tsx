@@ -13,6 +13,7 @@ import {
 
 interface FeatureSidebarState {
   upperContent: ReactNode;
+  leftRail: ReactNode;
   isCollapsed: boolean;
   sidebarEnabled: boolean;
   ownsTopNavScrollableRows: boolean;
@@ -20,6 +21,7 @@ interface FeatureSidebarState {
 
 interface FeatureSlotActions {
   setUpperContent: Dispatch<SetStateAction<ReactNode>>;
+  setLeftRail: Dispatch<SetStateAction<ReactNode>>;
   setHeaderContent: Dispatch<SetStateAction<ReactNode>>;
   setSidebarEnabled: Dispatch<SetStateAction<boolean>>;
   setOwnsTopNavScrollableRows: Dispatch<SetStateAction<boolean>>;
@@ -39,6 +41,7 @@ export function FeatureSidebarSlotProvider({
   children,
 }: FeatureSidebarSlotProviderProps) {
   const [upperContent, setUpperContent] = useState<ReactNode>(null);
+  const [leftRail, setLeftRail] = useState<ReactNode>(null);
   const [headerContent, setHeaderContent] = useState<ReactNode>(null);
   const [sidebarEnabled, setSidebarEnabled] = useState(true);
   const [ownsTopNavScrollableRows, setOwnsTopNavScrollableRows] = useState(false);
@@ -46,16 +49,18 @@ export function FeatureSidebarSlotProvider({
   const sidebar = useMemo<FeatureSidebarState>(
     () => ({
       upperContent,
+      leftRail,
       isCollapsed,
       sidebarEnabled,
       ownsTopNavScrollableRows,
     }),
-    [upperContent, isCollapsed, sidebarEnabled, ownsTopNavScrollableRows],
+    [upperContent, leftRail, isCollapsed, sidebarEnabled, ownsTopNavScrollableRows],
   );
   const header = useMemo(() => ({ content: headerContent }), [headerContent]);
   const actions = useMemo<FeatureSlotActions>(
     () => ({
       setUpperContent,
+      setLeftRail,
       setHeaderContent,
       setSidebarEnabled,
       setOwnsTopNavScrollableRows,
@@ -78,6 +83,27 @@ export function useFeatureSidebarUpper(): ReactNode {
     throw new Error('useFeatureSidebarUpper must be used inside <FeatureSidebarSlotProvider>');
   }
   return ctx.upperContent;
+}
+
+export function useFeatureSidebarLeftRail(): ReactNode {
+  const ctx = useContext(FeatureSidebarStateContext);
+  if (!ctx) {
+    throw new Error('useFeatureSidebarLeftRail must be used inside <FeatureSidebarSlotProvider>');
+  }
+  return ctx.leftRail;
+}
+
+export function useRegisterSidebarLeftRail(node: ReactNode): void {
+  const ctx = useContext(FeatureSlotActionsContext);
+  const setLeftRail = ctx?.setLeftRail;
+
+  useLayoutEffect(() => {
+    if (!setLeftRail) return;
+    setLeftRail(node);
+    return () => {
+      setLeftRail(null);
+    };
+  }, [node, setLeftRail]);
 }
 
 export function useSidebarCollapsedState(): boolean {

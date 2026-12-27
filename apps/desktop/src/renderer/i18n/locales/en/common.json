@@ -22384,8 +22384,14 @@
         "devices": "By device",
         "moreDevices": "More devices",
         "deviceBar": "Device bar",
-        "barShown": "Show",
+        "railShown": "Left rail",
+        "barShown": "Top bar",
         "barHidden": "Hide"
+      },
+      "deviceRail": {
+        "ariaLabel": "Devices",
+        "allShort": "All",
+        "localShort": "Local"
       },
       "locateCurrentSession": "Locate current session",
       "foldAll": {

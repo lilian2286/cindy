@@ -260,6 +260,42 @@ describe('Online device headers without tasks', () => {
     render(<ProjectsSection {...props(false)} allProjectKeysForOrder={[]} />);
     expect(screen.queryByText('Remote device')).toBeNull();
   });
+
+  it('omits redundant device accordion headers when a single machine is selected', () => {
+    mockOrderState.selectedMachine = ['remote'];
+    const p = props(true);
+    p.projects = [
+      {
+        projectKey: 'device:remote:/repo',
+        displayName: 'RemoteRepo',
+        workingDir: '/repo',
+        scope: 'remote',
+        remoteHostId: null,
+        deviceLinkDeviceId: 'remote',
+        deviceLinkDeviceName: 'Remote device',
+        deviceLinkConnectionStatus: 'connected',
+        segments: 1,
+        sessions: [
+          {
+            id: 'r-1',
+            title: 'Remote task',
+            status: 'active',
+            workingDir: '/repo',
+            deviceLinkDeviceId: 'remote',
+            deviceLinkDeviceName: 'Remote device',
+            createdAt: '2026-10-04T00:00:00Z',
+            updatedAt: '2026-10-04T00:00:00Z',
+          } as Session,
+        ],
+        latestActivityAt: '2026-10-04T00:00:00Z',
+      },
+    ];
+    p.allProjectKeysForOrder = ['device:remote:/repo'];
+    render(<ProjectsSection {...p} />);
+    expect(screen.getByText('RemoteRepo')).toBeTruthy();
+    expect(screen.queryByText('Remote device')).toBeNull();
+    expect(screen.queryByText('ccAgent.sidebar.deviceGroup.local')).toBeNull();
+  });
 });
 
 describe('Device collapse state after remounting', () => {

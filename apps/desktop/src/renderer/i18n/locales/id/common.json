@@ -22331,8 +22331,14 @@
         "devices": "Per perangkat",
         "moreDevices": "Perangkat lainnya",
         "deviceBar": "Bilah perangkat",
-        "barShown": "Tampilkan",
+        "railShown": "Rel kiri",
+        "barShown": "Bilah atas",
         "barHidden": "Sembunyikan"
+      },
+      "deviceRail": {
+        "ariaLabel": "Perangkat",
+        "allShort": "Semua",
+        "localShort": "Lokal"
       },
       "locateCurrentSession": "Temukan tugas saat ini",
       "foldAll": {

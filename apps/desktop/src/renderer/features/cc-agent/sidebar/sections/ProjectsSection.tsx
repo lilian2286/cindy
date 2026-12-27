@@ -612,8 +612,12 @@ export function ProjectsSection({
 
   const hasRemoteDevices = (remoteDeviceIndex?.size ?? 0) > 0;
   const selectedMachineId = useEffectiveSelectedMachineId();
+  const singleMachineSelected =
+    selectedMachineId !== MACHINE_ALL && selectedMachineId.length === 1;
   const deviceGroupingAvailable = hasRemoteDevices;
-  const deviceGroupingActive = deviceGroupingAvailable && filter.groupDevice;
+  const deviceGroupingActive =
+    deviceGroupingAvailable && filter.groupDevice && !singleMachineSelected;
+  const hideRedundantDeviceOrigin = deviceGroupingActive || singleMachineSelected;
   const unclassifiedHidden = filter.projects !== 'all';
 
   const mixedUnclassified = useMemo(
@@ -1158,7 +1162,7 @@ export function ProjectsSection({
         scheduleSessionIndex={scheduleSessionIndex}
         selectedSessionIds={selectedSessionIds}
         disableSessionCollapse={disableSessionCollapse}
-        hideRemoteMachineLabel={deviceGroupingActive}
+        hideRemoteMachineLabel={hideRedundantDeviceOrigin}
         onToggle={onToggleProject}
         onSettings={onSettings}
         onRenameProject={onRenameProject}
@@ -1205,7 +1209,7 @@ export function ProjectsSection({
           onAutomationGroupCollapsedChange={setAutomationGroupCollapsed}
           foldExemptSessionIds={lampFoldExemptIds}
           sourceLabelMap={dialogueSourceLabelMap}
-          hideRemoteIcon={deviceGroupingActive}
+          hideRemoteIcon={hideRedundantDeviceOrigin}
           sessionVariant={mainSessionVariant}
           showFirstDivider={false}
         />
@@ -1243,7 +1247,7 @@ export function ProjectsSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           onScheduleAction={onScheduleAction}
-          hideRemoteIcon={deviceGroupingActive}
+          hideRemoteIcon={hideRedundantDeviceOrigin}
           sessionVariant={mainSessionVariant}
         />
       );
@@ -1321,7 +1325,7 @@ export function ProjectsSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           onScheduleAction={onScheduleAction}
-          hideRemoteIcon={deviceGroupingActive}
+          hideRemoteIcon={hideRedundantDeviceOrigin}
           sessionVariant={mainSessionVariant}
         />
       );
