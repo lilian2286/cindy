@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useOptionalAuthUser, useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { earliestQuotaReset, unexpiredQuotaGroups } from '../../../shared/byokGroupQuotaExpiry';
 import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../../shared/modelAccess';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../shared/officialModelProvider';
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -26,7 +27,8 @@ interface QuotaSession {
 export function useByokGroupQuota(panel: RefObject<HTMLDivElement | null>, open: boolean, hasCandidates: boolean) {
   const user = useOptionalAuthUser();
   const generation = useOptionalDataOwnerGeneration();
-  const organizationId = user?.membershipKind === 'org' ? user.orgId : null;
+  const organizationId =
+    CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && user?.membershipKind === 'org' ? user.orgId : null;
   const owner = organizationId ? JSON.stringify([generation, organizationId, user?.id]) : null;
   const [result, setResult] = useState<{ owner: string; data: ByokGroupQuotaSnapshot } | null>(null);
   const session = useRef<QuotaSession | null>(null);

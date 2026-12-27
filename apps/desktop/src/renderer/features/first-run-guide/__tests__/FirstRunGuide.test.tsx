@@ -60,20 +60,13 @@ async function showModels() {
   return view;
 }
 
-it('shows sub-cent debt as a negative available balance', async () => {
-  mock.balance.mockResolvedValue({ available: '0', promotionalCredits: '0', purchasedCredits: '0', planCredits: '0', debtCredits: '0.000000001' });
+it('hides Cindy AI card and skips balance fetch when official model provider is disabled', async () => {
+  mock.balance.mockResolvedValue({ available: '3', promotionalCredits: '3', purchasedCredits: '0', planCredits: '0' });
   await showModels();
-  expect(screen.getByText('billing.balance.title')).toBeTruthy();
-  expect(screen.getByText(/^-\(<.+0[.]01\)$/)).toBeTruthy();
-  expect(screen.queryByText(/0[.]00$/)).toBeNull();
-});
-
-it('keeps billing parked even when a model was already usable', async () => {
-  mock.balance.mockResolvedValue(null);
-  await showModels();
-  fireEvent.click(screen.getByRole('button', { name: 'billing.sidebar' }));
-  expect(getFirstRunGuideState().parked).toBe(true);
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('Cindy AI')).toBeNull();
+  expect(screen.queryByText('billing.balance.title')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'billing.sidebar' })).toBeNull();
+  expect(mock.balance).not.toHaveBeenCalled();
 });
 
 it('resumes only after the requested provider becomes connected', async () => {
@@ -90,20 +83,12 @@ it('resumes only after the requested provider becomes connected', async () => {
   expect(screen.getByRole('dialog')).toBeTruthy();
 });
 
-it.each([false, true])('retains a delayed balance result across steps (rejected=%s)', async (reject) => {
-  let resolve!: (value: unknown) => void;
-  let fail!: (error: Error) => void;
-  mock.balance.mockReturnValue(new Promise((done, failed) => { resolve = done; fail = failed; }));
+it('keeps balance unfetched across step navigation when official model provider is disabled', async () => {
   await showModels();
   fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' }));
-  await act(async () => {
-    if (reject) fail(new Error('offline'));
-    else resolve({ available: '3', promotionalCredits: '3', purchasedCredits: '0', planCredits: '0' });
-  });
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.back' }));
-  expect(mock.balance).toHaveBeenCalledTimes(1);
-  if (reject) expect(screen.getByText('firstRunGuide.models.cindy.active')).toBeTruthy();
-  if (!reject) expect(screen.getByText(/3\.00/)).toBeTruthy();
+  expect(mock.balance).not.toHaveBeenCalled();
+  expect(screen.queryByText('firstRunGuide.models.cindy.active')).toBeNull();
 });
 
 it.each(['preset', 'generic'])('returns after a renamed connection from the %s entry becomes usable', async (entry) => {

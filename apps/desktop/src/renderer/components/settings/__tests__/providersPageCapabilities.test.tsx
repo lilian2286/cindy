@@ -279,7 +279,6 @@ const organizationByok = {
 } as unknown as ProviderView;
 
 const scenarios = [
-  ['Cindy AI', xd],
   ['an OpenAI subscription', openai],
   ['the local Ollama runtime', ollama],
   ['a provider with account usage', usageReader],
@@ -398,12 +397,23 @@ describe('providers page capabilities', () => {
     expect(read).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
   });
 
-  it('does not auto-persist the order of an organization-managed provider', async () => {
+  it('hides official Cindy AI and organization-managed providers without persisting their order', async () => {
     const apiCalls: string[] = [];
-    renderPage(organizationByok, true, apiCalls, []);
-    await screen.findByTestId('provider-detail-scroll');
-
+    const source = renderPage(organizationByok, true, apiCalls, []);
+    await screen.findByText('settings.providers.detail.emptyList');
+    expect(screen.queryByText('Enterprise Provider')).toBeNull();
+    expect(screen.queryByText('settings.providers.xdSignin.cta')).toBeNull();
     expect(apiCalls).not.toContain('maker.setProviderOrder');
+    expect(source.hooks.useModelAccessCreditUsageResult).not.toHaveBeenCalledWith(true);
+
+    cleanup();
+    const xdCalls: string[] = [];
+    const xdSource = renderPage(xd, true, xdCalls, []);
+    await screen.findByText('settings.providers.detail.emptyList');
+    expect(screen.queryByText('Cindy AI')).toBeNull();
+    expect(screen.queryByText('settings.providers.xdSignin.cta')).toBeNull();
+    expect(xdCalls).not.toContain('maker.setProviderOrder');
+    expect(xdSource.hooks.useModelAccessCreditUsageResult).not.toHaveBeenCalledWith(true);
   });
 
   it('continues auto-persisting the order of an ordinary new provider', async () => {
@@ -452,7 +462,6 @@ describe('providers page capabilities', () => {
       await screen.findByTestId('provider-detail-scroll');
       await waitFor(() => expect(apiCalls).toContain('maker.requestProviderModelsAutoRefresh'));
       expect(apiCalls).not.toContain('maker.scanLocalCli');
-      if (provider === xd) expect(source.hooks.useModelAccessCreditUsageResult).toHaveBeenCalledWith(true);
       reads[name] = [...calledLocalReads(), ...apiCalls.filter((call) => call === 'maker.localModelStatus')];
       expect(screen.getByTestId('provider-routing-bar')).toBeTruthy();
       cleanup();
@@ -677,12 +686,10 @@ describe('providers page capabilities', () => {
         </ModelSettingsSourceContext.Provider>
       </MemoryRouter>,
     );
-    await screen.findByTestId('provider-detail-scroll');
-    const trigger = document.querySelector<HTMLButtonElement>('[data-provider-tasks-overflow-trigger]');
-    expect(trigger).toBeTruthy();
-    fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false });
-    expect(await screen.findByText('settings.providers.xd.sync.refresh')).toBeTruthy();
+    await screen.findByText('settings.providers.detail.emptyList');
+    expect(screen.queryByText('settings.providers.xd.sync.refresh')).toBeNull();
     expect(screen.queryByText('settings.providers.xd.sync.rotate')).toBeNull();
+    expect(screen.queryByText('settings.providers.xdSignin.cta')).toBeNull();
   });
 
   it('keeps desktop behavior and remote device gating unchanged and guards reorder writes when order becomes unavailable', async () => {

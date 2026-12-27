@@ -360,6 +360,7 @@ import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../desktop/src/shared/officialModelProvider.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
 import { getActiveCatalog, getActiveCustomProviderConfigs, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
@@ -1454,6 +1455,7 @@ const listProviders = createProviderCatalog({
   markModelsUnknown: () => markXdGatewayModelAccessUnknown(),
   readModels: () => getXdGatewayModels(),
   fetchModels: async () => {
+    if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) return { models: [], exchangeRate: null };
     const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
     if (!baseUrl) throw new Error('Model access endpoint is unavailable');
     const request = buildModelsSyncRequest(baseUrl);
@@ -1503,7 +1505,7 @@ let byokProjection: ReturnType<typeof createByokProjection> | null = null;
 function refreshByokOwner() {
   const user = account.authenticated ? accountUser : null;
   const owner = getActiveDataOwnerPushStamp();
-  if (user && user.id === owner.dataOwnerId && isExternalOrganizationByokUser(user)) {
+  if (CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && user && user.id === owner.dataOwnerId && isExternalOrganizationByokUser(user)) {
     byokProjection?.setOwner(user.id, account.realm, user.orgId, owner.ownerGeneration);
   } else byokProjection?.setOwner(null, null, null, owner.ownerGeneration);
 }
@@ -1691,7 +1693,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const providerSecrets = providerConfig.builtinStore;
   const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
-    cloudAuthenticated: !localOwner,
+    cloudAuthenticated: CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && !localOwner,
     readKey: () => providerSecrets.get('xd'),
     writeKey: value => {
       const check = modelOperation.current();

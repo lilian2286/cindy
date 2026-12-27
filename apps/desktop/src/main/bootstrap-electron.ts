@@ -7037,7 +7037,7 @@ const registerIpcHandlers = () => {
     getMainWindow: () => mainWindowRef,
     requirePersonalAccount: () => {
       requireAppCapability(
-        'canUseCindyAccountServices',
+        'canUseCindyGateway',
         'Billing requires a personal Cindy account.',
       );
       if (authManager.getAuthState().user?.membershipKind !== 'personal') {

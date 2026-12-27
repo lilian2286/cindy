@@ -2,6 +2,7 @@ import type {
   BuiltinRefreshableProviderId,
   ProviderModelAutoRefreshTrigger,
 } from '../../shared/providerModelRefresh.js';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../shared/officialModelProvider.js';
 
 interface AccountProviderModelRefreshLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
@@ -54,7 +55,10 @@ export async function discoverAccountProviderModels(
   if (!shouldContinue()) return;
 
   const backgroundRefresh = deps
-    .refreshProviderModels('startup', ['xd', 'openai', 'xai'])
+    .refreshProviderModels(
+      'startup',
+      CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED ? ['xd', 'openai', 'xai'] : ['openai', 'xai'],
+    )
     .catch((error) => {
       deps.log.warn('background provider model startup refresh failed', {
         error: error instanceof Error ? error.message : String(error),

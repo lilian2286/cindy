@@ -34,11 +34,11 @@ describe('requireAppCapability IPC errors', () => {
     expect(() => requireAppCapability('canUseDeviceLink')).toThrow(/\[PRECONDITION_FAILED\]/);
   });
 
-  it('keeps normal cloud capabilities available when only the Ghost projection owner differs', () => {
+  it('keeps normal cloud capabilities available when only the Ghost projection owner differs while blocking Cindy gateway', () => {
     state.mode = 'cloud';
     state.ownerStable = false;
     expect(() => requireAppCapability('canUseCindyAccountServices')).not.toThrow();
-    expect(() => requireAppCapability('canUseCindyGateway')).not.toThrow();
+    expect(() => requireAppCapability('canUseCindyGateway')).toThrow(/\[PERMISSION_DENIED\]/);
     expect(() => requireAppCapability('canUseDeviceLink')).not.toThrow();
     expect(() => requireAppCapability('canUseSkillHubCloud')).not.toThrow();
     expect(() => requireAppCapability('canUseCindyOAuthBroker')).not.toThrow();

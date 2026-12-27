@@ -18,6 +18,7 @@ import { useStableCallback } from '@/hooks/useStableCallback';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../shared/officialModelProvider';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
 import { RendererOomRecoveryNotice } from './RendererOomRecoveryNotice';
@@ -709,7 +710,10 @@ function MainLayoutContent() {
 
   const { dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration, mode: authMode, user: authUser } = useAuth();
   const canRedeemGiftCardRef = useRef(true);
-  canRedeemGiftCardRef.current = authMode === 'cloud' && authUser?.membershipKind !== 'org';
+  canRedeemGiftCardRef.current =
+    CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED &&
+    authMode === 'cloud' &&
+    authUser?.membershipKind !== 'org';
   const browseHistory = useSessionBrowseHistory({
     ownerKey: `${dataOwnerId ?? 'signed-out'}:${dataOwnerRecoveryEpoch}`,
   });
@@ -987,6 +991,7 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'gift-card') {
+        if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) return;
         if (!canRedeemGiftCardRef.current) {
           toast.error(t('billing.giftCard.errors.personalRequired'));
           return;

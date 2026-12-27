@@ -7,8 +7,8 @@ function identity(overrides: Partial<BillingSettingsIdentity> = {}): BillingSett
 }
 
 describe('billingVisibility', () => {
-  it('allows only personal cloud accounts', () => {
-    expect(canAccessBillingSettings(identity())).toBe(true);
+  it('hides billing settings when Cindy official model provider is disabled', () => {
+    expect(canAccessBillingSettings(identity())).toBe(false);
     expect(canAccessBillingSettings(identity({ membershipKind: 'org' }))).toBe(false);
     expect(canAccessBillingSettings(identity({ mode: 'local', membershipKind: null }))).toBe(false);
     expect(canAccessBillingSettings(identity({ mode: 'signed-out', membershipKind: null }))).toBe(

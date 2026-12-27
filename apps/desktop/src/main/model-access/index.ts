@@ -1,4 +1,5 @@
 import { createModelAccessRotate } from './rotateCore.js';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../shared/officialModelProvider.js';
 import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
@@ -361,6 +362,7 @@ async function runModelsSync(
 }
 
 function scheduleModelsSync(): void {
+  if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED || !getAppCapabilities().canUseCindyGateway) return;
   if (isProviderDisabled(readModelDisableOverrides(), 'xd')) return;
   const gen = authGeneration;
   const authenticatedUserId = lastAuthUserId;
@@ -434,6 +436,7 @@ function scheduleByokCodexHostRefresh(): void {
 }
 
 export function requestByokPickerRefresh(): void {
+  if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) return;
   if (isAppSessionBoundaryPending() || authManager.isPassiveSharedUserDataInstance()) return;
   void byokRuntime?.sync(BYOK_PICKER_REFRESH_INTERVAL_MS).catch(() => undefined);
 }
@@ -441,7 +444,10 @@ export function requestByokPickerRefresh(): void {
 function getSync(): CredentialsSync {
   if (!syncInstance) {
     syncInstance = createCredentialsSync({
-      isProviderEnabled: () => !isProviderDisabled(readModelDisableOverrides(), 'xd'),
+      isProviderEnabled: () =>
+        CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED &&
+        getAppCapabilities().canUseCindyGateway &&
+        !isProviderDisabled(readModelDisableOverrides(), 'xd'),
       fetchCredentials,
       rotateCredentials,
       readXdKey: () => getProviderSecretStore().get('xd'),
@@ -556,6 +562,7 @@ export function initModelAccess(): void {
   installCindyGatewayKeyRejectionReporter(() => getSync().resyncAfterKeyRejection());
   const groupQuota = createByokGroupQuotaReader({
     owner: () => {
+      if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) return null;
       const { isAuthenticated, mode, user } = authManager.getAuthState();
       if (mode !== 'cloud' || !isAuthenticated || !user?.id || !isExternalOrganizationByokUser(user)
         || !authManager.getAccessToken() || isAppSessionBoundaryPending()) return null;
@@ -619,6 +626,12 @@ export function initModelAccess(): void {
     }
     lastAuthUserId = isAuthenticated ? (userId ?? lastAuthUserId) : null;
     lastAuthRealm = isAuthenticated ? (realm ?? lastAuthRealm) : null;
+    if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) {
+      sync.handleAuthChange({ isAuthenticated: false, userId: null, realm: null });
+      groupQuota.resetIfOwnerChanged();
+      byok.setOwner(null);
+      return;
+    }
     sync.handleAuthChange({ isAuthenticated, userId, realm });
     const user = authManager.getAuthState().user;
     groupQuota.resetIfOwnerChanged();
@@ -642,6 +655,7 @@ export function initModelAccess(): void {
     noteAuthState(true, initial.user?.id ?? null, authManager.getActiveAuthRealm());
   }
   foregroundRefreshListener = () => {
+    if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) return;
     void byok.sync(BYOK_FOREGROUND_REFRESH_INTERVAL_MS);
     if (!lastAuthUserId || getSync().getStatus().state !== 'ok') return;
     if (Date.now() - lastModelsSyncStartedAt < XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS) return;
@@ -652,8 +666,14 @@ export function initModelAccess(): void {
   const byokControl = {
     getStatus: () => byok.getStatus(),
     readGroupQuota: groupQuota.read,
-    retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender)),
+    retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => {
+      if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) {
+        throwIpcError('PERMISSION_DENIED', 'Cindy official model access is disabled.');
+      }
+      return getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender));
+    },
     sync: async () => {
+      if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) return false;
       const scope = activeOwnerScopeKey();
       return await byok.sync() && activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending();
     },

@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight, KeyRound } from 'lucide-react';
 import { presetDisplayName } from '@cindy/model-providers';
 
 import { localCliDisplayName } from '../../../shared/localCliDetect';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../shared/officialModelProvider';
 import { cn } from '@/lib/utils';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import { providerMonogram } from '@/lib/providerModels';
@@ -91,21 +92,23 @@ export function ConnectProviderCard({ className, dismissible = true }: {
             />
           );
         })}
-        <ProviderRow
-          icon={rowIcon('xd', xdProvider?.name ?? 'Cindy AI')}
-          label={
-            cloudMode
-              ? (xdProvider?.name ?? t('onboarding.connectProvider.cindy.title'))
-              : t('onboarding.connectProvider.cindy.loginTitle')
-          }
-          sub={
-            cloudMode
-              ? t('onboarding.connectProvider.cindy.desc')
-              : t('onboarding.connectProvider.cindy.loginDesc')
-          }
-          badge={t('onboarding.connectProvider.recommendedLabel')}
-          onClick={() => (cloudMode ? goConnect('xd') : void signInToCindy())}
-        />
+        {CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && (
+          <ProviderRow
+            icon={rowIcon('xd', xdProvider?.name ?? 'Cindy AI')}
+            label={
+              cloudMode
+                ? (xdProvider?.name ?? t('onboarding.connectProvider.cindy.title'))
+                : t('onboarding.connectProvider.cindy.loginTitle')
+            }
+            sub={
+              cloudMode
+                ? t('onboarding.connectProvider.cindy.desc')
+                : t('onboarding.connectProvider.cindy.loginDesc')
+            }
+            badge={t('onboarding.connectProvider.recommendedLabel')}
+            onClick={() => (cloudMode ? goConnect('xd') : void signInToCindy())}
+          />
+        )}
         {primaryRows.map(renderRow)}
 
         {moreRows.length > 0 && (

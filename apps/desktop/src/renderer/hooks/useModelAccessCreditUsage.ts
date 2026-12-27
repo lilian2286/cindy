@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../shared/officialModelProvider';
 import { billingApi } from '../features/billing/api';
 import { useAuth } from '../contexts/AuthContext';
 import { isWindowShown, startVisibleInterval } from './useWindowVisible';
@@ -43,7 +44,11 @@ function isCreditUsage(v: unknown): v is ModelAccessCreditUsage {
 
 export function useModelAccessCreditUsageResult(enabled: boolean) {
   const { dataOwnerId, dataOwnerGeneration, mode, user } = useAuth();
-  const creditEnabled = enabled && mode === 'cloud' && user?.membershipKind === 'personal';
+  const creditEnabled =
+    CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED &&
+    enabled &&
+    mode === 'cloud' &&
+    user?.membershipKind === 'personal';
   const ownerKey = creditEnabled && dataOwnerId ? `${dataOwnerId}:${dataOwnerGeneration}` : null;
   const [snapshot, setSnapshot] = useState<CreditUsageSnapshot | null>(() =>
     readCache(ownerKey),

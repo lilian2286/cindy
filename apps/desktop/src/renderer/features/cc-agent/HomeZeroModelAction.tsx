@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../shared/officialModelProvider';
 
 export function HomeZeroModelAction({
   authMode,
@@ -17,6 +18,39 @@ export function HomeZeroModelAction({
   const navigate = useNavigate();
   const signInToCindy = useSignInToCindy();
   const cloud = authMode === 'cloud';
+
+  if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) {
+    return (
+      <div data-testid="home-zero-model" className="mt-4 w-full">
+        <div
+          className={cn(
+            'flex w-full items-center gap-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-4',
+            narrow && 'flex-col items-stretch',
+          )}
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <p className="text-15 font-medium leading-snug text-[var(--text-primary)]">
+              {t('onboarding.connectProvider.title')}
+            </p>
+            <p className="text-13 leading-relaxed text-[var(--text-secondary)]">
+              {t('onboarding.connectProvider.desc')}
+            </p>
+          </div>
+          <Button
+            variant="cta"
+            size="lg"
+            compact
+            type="button"
+            data-testid="home-zero-model-cta"
+            onClick={() => navigate('/settings?tab=providers&wizard=1')}
+            className={cn(narrow && 'self-end')}
+          >
+            {t('onboarding.homeZeroModel.ownApi')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div data-testid="home-zero-model" className="mt-4 w-full">

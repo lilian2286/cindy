@@ -10,6 +10,7 @@ import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, 
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { withProviderGroupMutation } from '../../../../desktop/src/main/provider-group/managementScope.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../../desktop/src/shared/officialModelProvider.js';
 import { hostCindyCodexHome, scanHostLocalCli } from '../../agent/local-cli-scan.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { readDefaultSubscriptionPoolUsage } from '../../device-link-usage-plugins.js';
@@ -92,13 +93,13 @@ export function wireProfileModels(ports: ProfileModelsServices) {
   });
   bindHostPriceProviders(() => ports.agentGraph?.modelContext.getSelectableCatalog().providers);
   return {
-    billing: {
+    billing: CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED ? {
       request: ports.serverApi, token: () => ports.currentSessionToken,
       membershipKind: () => ports.accountUser?.membershipKind, now: () => Date.now(),
       baseUrl: () => readAuthEndpoints((ports.account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
       shareBaseUrl: () => readAuthEndpoints((ports.account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl,
       ...ports.taskWriteAdmission,
-    },
+    } : undefined,
     ownerLocationResets: () => ({ ...ports.ownerLocations, ...ports.taskWriteAdmission }),
     profile: ports.hostProfile,
     providerCustom: providerWriters(ports),

@@ -1,0 +1,1 @@
+export const CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED = false;

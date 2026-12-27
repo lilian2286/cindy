@@ -1,4 +1,5 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../shared/officialModelProvider';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, isLoopbackProviderUrl, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
@@ -2759,6 +2760,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const visibleProviders = useMemo(() => {
     const rows: ProviderView[] = [];
     for (const p of providers) {
+      if (!CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && (p.id === 'xd' || isOrganizationManagedProvider(p))) continue;
       if (p.removed || (p.subscriptionPoolAlias && !ownedShares.get(null)?.has(p.id))) continue;
       if (p.source === 'builtin') {
         const openaiHasImageCap = p.id === 'openai' && (p.imageModels?.length ?? 0) > 0;
@@ -3128,7 +3130,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           model ? { providerId: connect, modelId: model, ...(agent ? { agent } : {}) } : null,
         );
       } else if (connect === 'xd') {
-        selectProvider(CINDY_SIGNIN_ID);
+        if (CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) {
+          selectProvider(CINDY_SIGNIN_ID);
+        }
+      } else if (target && isOrganizationManagedProvider(target)) {
+        if (CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED) {
+          selectProvider(target.id);
+        }
       } else if (connect === MANAGED_OLLAMA_PROVIDER_ID) {
         setWizard({});
       } else if (target && target.source === 'builtin') {
@@ -3148,7 +3156,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     replaceSearchParams(next);
   }, [loading, searchParams, replaceSearchParams, byId, listProviders, selectProvider]);
 
-  const showCindySignin = !byId.has('xd');
+  const showCindySignin = CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && !byId.has('xd');
   const cindySigninActive =
     showCindySignin &&
     (selectedId === CINDY_SIGNIN_ID || (selectedId == null && listProviders.length === 0));

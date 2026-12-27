@@ -25,6 +25,7 @@ import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark, type ProviderLogoRouting } from '@/components/icons/ProviderLogoMark';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../../shared/officialModelProvider';
 import { estimateMinutes, useFormatSize } from '@/components/settings/SessionImportSection';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { Badge } from '@/components/ui/badge';
@@ -593,7 +594,7 @@ function FirstRunGuideBody({
     body = (
       <Stagger className="flex flex-col gap-3">
         <StepHero icon={Sparkles} title={t('firstRunGuide.models.title')} body={t('firstRunGuide.models.body')} />
-        {mode !== 'cloud' || onboarding.xdProvider ? (
+        {CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && (mode !== 'cloud' || onboarding.xdProvider) ? (
           <OptionCard
             icon={providerIcon('xd', 'Cindy AI')}
             title={onboarding.xdProvider?.name ?? t('onboarding.connectProvider.cindy.title')}

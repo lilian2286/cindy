@@ -7,6 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useProviders } from '@/hooks/useProviders';
 import { subscribeProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../../shared/officialModelProvider';
 import type { LocalCliDetection } from '../../shared/localCliDetect';
 import {
   dismissProviderOnboarding,
@@ -67,7 +68,10 @@ export function useProviderOnboarding(
 
   const visible = !options?.remote && !loading && !hasAnyConnected && (options?.dismissible === false || !dismissed);
 
-  const xdProvider = useMemo(() => providers.find((p) => p.id === 'xd'), [providers]);
+  const xdProvider = useMemo(
+    () => (CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED ? providers.find((p) => p.id === 'xd') : undefined),
+    [providers],
+  );
 
   const oauthProviders = useMemo(
     () =>

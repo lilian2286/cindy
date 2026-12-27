@@ -3,6 +3,7 @@ import {
   isAppSessionBoundaryPending,
   type AppSessionMode,
 } from './appSessionState.js';
+import { CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED } from '../shared/officialModelProvider.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 export interface AppCapabilities {
@@ -21,7 +22,7 @@ export function deriveAppCapabilities(
   const cloud = mode === 'cloud' && !boundaryPending;
   return {
     canUseCindyAccountServices: cloud,
-    canUseCindyGateway: cloud,
+    canUseCindyGateway: CINDY_OFFICIAL_MODEL_PROVIDER_ENABLED && cloud,
     canUseDeviceLink: cloud,
     canUseSkillHubCloud: cloud,
     canUseCindyOAuthBroker: cloud,

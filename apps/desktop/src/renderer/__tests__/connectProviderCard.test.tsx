@@ -146,12 +146,12 @@ afterEach(() => {
 });
 
 describe('ConnectProviderCard', () => {
-  it('global 区零连接 → 推荐行(Cindy AI)+ 三条 OAuth 主列;点 Anthropic 落 connect=anthropic', async () => {
+  it('global 区零连接 → 隐藏 Cindy AI 推荐行,展示三条 OAuth 主列;点 Anthropic 落 connect=anthropic', async () => {
     await renderCardSettled();
 
     expect(screen.getByTestId('connect-provider-card')).not.toBeNull();
-    expect(screen.getByText('Cindy AI')).not.toBeNull();
-    expect(screen.getByText('onboarding.connectProvider.recommendedLabel')).not.toBeNull();
+    expect(screen.queryByText('Cindy AI')).toBeNull();
+    expect(screen.queryByText('onboarding.connectProvider.recommendedLabel')).toBeNull();
     expect(screen.getByText('Anthropic')).not.toBeNull();
     expect(screen.getByText('OpenAI')).not.toBeNull();
     expect(screen.getByText('xAI')).not.toBeNull();
@@ -180,8 +180,9 @@ describe('ConnectProviderCard', () => {
     const card = screen.getByTestId('connect-provider-card');
     const labels = Array.from(card.querySelectorAll('button')).map((b) => b.textContent ?? '');
     expect(labels.findIndex((x) => x.includes('Anthropic'))).toBeLessThan(
-      labels.findIndex((x) => x.includes('Cindy AI')),
+      labels.findIndex((x) => x.includes('OpenAI')),
     );
+    expect(labels.some((x) => x.includes('Cindy AI'))).toBe(false);
 
     fireEvent.click(screen.getByText('Anthropic').closest('button')!);
     expect(screen.getByTestId('location').textContent).toBe(
@@ -212,26 +213,20 @@ describe('ConnectProviderCard', () => {
     expect(screen.getByText('DeepSeek')).not.toBeNull();
   });
 
-  it('cloud 模式点推荐行 → connect=xd;「我有 API key」→ wizard=1', async () => {
+  it('cloud 模式不显示 Cindy AI 推荐行;「我有 API key」→ wizard=1', async () => {
     await renderCardSettled();
 
-    fireEvent.click(screen.getByText('Cindy AI').closest('button')!);
-    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=providers&connect=xd');
-
-    cleanup();
-    await renderCardSettled();
+    expect(screen.queryByText('Cindy AI')).toBeNull();
     fireEvent.click(screen.getByText('onboarding.connectProvider.haveApiKey').closest('button')!);
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=providers&wizard=1');
   });
 
-  it('local(跳过登录)模式 → 推荐行为「登录 Cindy」,点击落 /login', async () => {
+  it('local(跳过登录)模式 → 不显示「登录 Cindy」入口', async () => {
     authState.mode = 'local';
     await renderCardSettled();
 
-    const loginRow = screen.getByText('onboarding.connectProvider.cindy.loginTitle');
-    fireEvent.click(loginRow.closest('button')!);
-    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/login'));
-    expect(exitLocalModeMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('onboarding.connectProvider.cindy.loginTitle')).toBeNull();
+    expect(exitLocalModeMock).not.toHaveBeenCalled();
   });
 
   it('「其他供应商」懒加载预设,展开后点预设行落 connect=<presetId>', async () => {

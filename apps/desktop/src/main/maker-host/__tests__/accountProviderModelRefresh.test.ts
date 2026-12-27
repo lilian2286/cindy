@@ -106,7 +106,7 @@ describe('refreshProviderModelsAfterAccountReady', () => {
         'restart',
         'shutdown',
         'xai-lkg',
-        'refresh:startup:xd,openai,xai',
+        'refresh:startup:openai,xai',
         'refresh:startup:anthropic',
       ]),
     );
@@ -137,7 +137,7 @@ describe('refreshProviderModelsAfterAccountReady', () => {
       }),
     ).resolves.toBeUndefined();
 
-    expect(refreshProviderModels).toHaveBeenCalledWith('startup', ['xd', 'openai', 'xai']);
+    expect(refreshProviderModels).toHaveBeenCalledWith('startup', ['openai', 'xai']);
     expect(refreshProviderModels).toHaveBeenCalledWith('startup', ['anthropic']);
     expect(warn).toHaveBeenCalledWith('restartCodexAfterAuthModeChange on account switch failed', {
       error: 'restart unavailable',

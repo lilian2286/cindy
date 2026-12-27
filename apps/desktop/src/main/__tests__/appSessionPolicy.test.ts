@@ -15,10 +15,12 @@ describe('local app-session policy', () => {
     });
   });
 
-  it('fails closed while a cloud owner boundary is pending', () => {
+  it('fails closed while a cloud owner boundary is pending and keeps Cindy gateway disabled', () => {
     expect(deriveAppCapabilities('cloud', true).canUseCindyAccountServices).toBe(false);
     expect(deriveAppCapabilities('cloud', true).canUseCindyGateway).toBe(false);
     expect(deriveAppCapabilities('cloud', false).canUseCindyAccountServices).toBe(true);
+    expect(deriveAppCapabilities('cloud', false).canUseDeviceLink).toBe(true);
+    expect(deriveAppCapabilities('cloud', false).canUseCindyGateway).toBe(false);
   });
 
   it('rejects local DB work while the matching owner boundary is pending', () => {

@@ -132,65 +132,25 @@ describe('visibility-gated polling hooks and relative clock', () => {
     }
   });
 
-  it('pauses useModelAccessCreditUsage polling while hidden and catches up only after the interval elapses', async () => {
-    let emitHidden: ((hidden: boolean) => void) | undefined;
+  it('keeps useModelAccessCreditUsage idle when official model provider is disabled', async () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
-        onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
-          emitHidden = cb;
-          return () => {
-            emitHidden = undefined;
-          };
-        },
+        onWindowHiddenChange: () => () => {},
       },
     });
     authState.owner = 'credit-vis-b';
     authState.credit.mockResolvedValue(makeCredit('42'));
     const disposeGate = installHiddenAnimationGate();
     try {
-      setDocumentVisibility('hidden');
+      setDocumentVisibility('visible');
       const view = renderHook(() => useModelAccessCreditUsageResult(true));
       await act(async () => {});
-      expect(authState.credit).not.toHaveBeenCalled();
-
-      await act(async () => {
-        setDocumentVisibility('visible');
-      });
-      expect(authState.credit).toHaveBeenCalledTimes(1);
-      expect(view.result.current.usage?.available).toBe('42');
-
-      await act(async () => {
-        emitHidden?.(true);
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20_000);
-      });
-      expect(authState.credit).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        emitHidden?.(false);
-      });
-      expect(authState.credit).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(40_000);
-      });
-      expect(authState.credit).toHaveBeenCalledTimes(2);
-
-      await act(async () => {
-        emitHidden?.(true);
-      });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(120_000);
       });
-      expect(authState.credit).toHaveBeenCalledTimes(2);
-
-      await act(async () => {
-        emitHidden?.(false);
-      });
-      expect(authState.credit).toHaveBeenCalledTimes(3);
-
+      expect(authState.credit).not.toHaveBeenCalled();
+      expect(view.result.current.usage).toBeNull();
       view.unmount();
     } finally {
       disposeGate();
