@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ExecutionPolicyIntegrityError,
   adaptCloudGroupToExecutionSubject,
+  adaptExternalImGroupToExecutionSubject,
+  adaptPluginImGroupToExecutionSubject,
   adaptImBotToExecutionSubject,
   adaptImHookToExecutionSubject,
   adaptPeerInboxToExecutionSubject,
@@ -14,6 +16,8 @@ import {
   evaluateAutoReviewPolicy,
   evaluateCapabilityPolicy,
   evaluateCredentialBoundary,
+  evaluateGroupExecutionPolicy,
+  evaluateGroupToolCall,
   evaluateMessageSourcePolicy,
   evaluateTaskActionPolicy,
   evaluateTurnExecutionPolicy,
@@ -24,6 +28,89 @@ import {
   type ImBotAdapterChannel,
   type SelfZoneOutlet,
 } from '../executionPolicy.js';
+
+describe('external group governance', () => {
+  it.each(['external-im-group', 'plugin-im-group'] as const)('enforces the same tiers for %s', (surface) => {
+    for (const [guestPermission, tier, mode, write] of [
+      ['chat', 'chat-only', 'ask', 'deny'],
+      ['read-only-project', 'read-only', 'ask', 'deny'],
+      ['auto', 'ask-owner', 'auto', 'ask'],
+      ['same-as-owner', 'trusted', 'bypassPermissions', 'allow'],
+    ] as const) {
+      const input = { settings: { guestPermission }, projectDir: '/repo', allowGroupPluginTools: true };
+      const subject = surface === 'plugin-im-group'
+        ? adaptPluginImGroupToExecutionSubject(input) : adaptExternalImGroupToExecutionSubject(input);
+      expect(subject).toMatchObject({ zone: 'external', surface, policy: { tier, admission: 'now' } });
+      expect(isSealedExecutionSubject(subject)).toBe(true);
+      expect(evaluateTurnExecutionPolicy(subject, { taskPermissionMode: 'bypassPermissions' }).effectivePermissionMode).toBe(mode);
+      expect(evaluateTurnExecutionPolicy(subject, { taskPermissionMode: 'plan' }).effectivePermissionMode).toBe('plan');
+      expect(evaluateCapabilityPolicy(subject, 'workspaceWrite').verdict).toBe(write);
+      for (const key of ['outboundIm', 'memory', 'taskActions', 'crossSession', 'teammateManagement'] as const) {
+        expect(evaluateCapabilityPolicy(subject, key).verdict).toBe('deny');
+      }
+      expect(evaluateGroupExecutionPolicy(subject)).toMatchObject({
+        toolsDisabled: guestPermission === 'chat', readOnlyTools: guestPermission === 'read-only-project',
+      });
+    }
+  });
+
+  it('freezes trusted admission per turn and never upgrades a guest to self', async () => {
+    const settings = { whoCanAsk: 'trusted', trustedMemberIds: [' A ', 'b'], guestPermission: 'same-as-owner',
+      allowGuestMemory: true } as const;
+    for (const senderId of [undefined, null, '', ' ', 'a', 'A1']) {
+      const input = { settings, senderId, allowGroupPluginTools: true };
+      for (const subject of [adaptPluginImGroupToExecutionSubject(input), adaptExternalImGroupToExecutionSubject(input)]) {
+        expect(evaluateGroupExecutionPolicy(subject)).toMatchObject({ admitted: false, toolsDisabled: true, allowGuestMemory: false });
+        expect(await evaluateGroupToolCall(subject, 'Read', { path: '.' }, async () => true)).toBe('deny');
+      }
+    }
+    const subject = adaptExternalImGroupToExecutionSubject({ settings, senderId: 'A' });
+    expect(subject).toMatchObject({ zone: 'external', policy: { admission: 'now', tier: 'trusted' } });
+    expect(() => evaluateGroupExecutionPolicy({ ...subject })).toThrow(ExecutionPolicyIntegrityError);
+    expect(adaptExternalImGroupToExecutionSubject({ settings, isBoundUser: true }).zone).toBe('self');
+    const plugin = { settings, isBoundUser: true, ownerPaired: true };
+    expect(adaptPluginImGroupToExecutionSubject(plugin).zone).toBe('self');
+    expect(adaptPluginImGroupToExecutionSubject({ ...plugin, routeKey: `im:plugin:0123456789ab:guest:${'a'.repeat(64)}` }).zone).toBe('external');
+    expect(adaptPluginImGroupToExecutionSubject({ ...plugin, ownerPaired: false }).zone).toBe('external');
+  });
+
+  it('requires an explicit plugin grant and a configured tier and never falls back to an unbound directory', () => {
+    const groupSettings = { guestPermission: 'read-only-project', projectDir: '/project' } as const;
+    for (const input of [{}, { groupSettings }, { allowGroupPluginTools: true }]) {
+      expect(adaptPluginImToExecutionSubject({ ...input, chatKind: 'group' })).toMatchObject({
+        surface: 'plugin-im-group', policy: { tier: 'chat-only', forceConfirmProfile: 'none' },
+      });
+    }
+    const plugin = adaptPluginImToExecutionSubject({ groupSettings, chatKind: 'group', allowGroupPluginTools: true });
+    const im = adaptImBotToExecutionSubject({ channel: 'feishu', chatKind: 'group', groupSettings });
+    expect(evaluateGroupExecutionPolicy(plugin)).toEqual(evaluateGroupExecutionPolicy(im));
+    expect(evaluateGroupExecutionPolicy(plugin).projectDir).toBe('/project');
+    const unbound = adaptExternalImGroupToExecutionSubject({
+      projectDir: '/private', settings: { ...groupSettings, projectMode: 'none' },
+    });
+    expect(evaluateGroupExecutionPolicy(unbound)).toMatchObject({ toolsDisabled: true, readOnlyTools: false });
+  });
+
+  it('allows only project memory lookups with explicit access, never account memory or mutations', async () => {
+    for (const allowGuestMemory of [false, true]) {
+      const subject = adaptExternalImGroupToExecutionSubject({
+        projectDir: '/repo', settings: { guestPermission: 'read-only-project', allowGuestMemory },
+      });
+      const check = (name: string, input: unknown) => evaluateGroupToolCall(subject, name, input, async () => true);
+      const expected = allowGuestMemory ? 'allow' : 'deny';
+      expect(await check('memory_read', { filename: 'project.md', scope: 'project' })).toBe(expected);
+      expect(await check('knowledge_search', { query: 'project', scope: 'project' })).toBe(expected);
+      expect(await check('mcp__cindy_memory__call_tool', { name: 'memory_search', args: { scope: 'project' } })).toBe(expected);
+      expect(await check('memory_read', { filename: '../user.md', scope: 'project' })).toBe('deny');
+      expect(await check('memory_read', { filename: 'user.md' })).toBe('deny');
+      expect(await check('memory_search', { query: 'all' })).toBe('deny');
+      expect(await check('memory_list', { scope: 'project' })).toBe('deny');
+      expect(await check('memory_search', { scope: 'user' })).toBe('deny');
+      expect(await check('mcp__cindy_memory__call_tool', { name: 'memory_write', args: {} })).toBe('deny');
+      expect(await check('mcp__other__call_tool', { name: 'memory_search', args: {} })).toBe('deny');
+    }
+  });
+});
 
 const ALL_SELF_OUTLETS: readonly SelfZoneOutlet[] = [
   'desktop',

@@ -1,9 +1,33 @@
-import type { TurnPermissionPolicy } from '@cindy/maker-core';
+import path from 'node:path';
+import { buildReviewReadGrants, resolveReviewReadPath, type TurnPermissionPolicy } from '@cindy/maker-core';
+import {
+  evaluateGroupToolCall,
+  type ExecutionSubject,
+  type GroupToolDecision,
+} from '@cindy/maker-shared/execution-policy';
 
 import {
   checkDestructiveToolCall,
   type GuardResult,
 } from '../../destructiveGuard';
+
+export function evaluateChannelGroupToolCall(
+  subject: ExecutionSubject,
+  toolName: string,
+  input: unknown,
+): Promise<GroupToolDecision> {
+  return evaluateGroupToolCall(subject, toolName, record(input), async (root, target) => {
+    if (!path.isAbsolute(root) || path.parse(root).root === path.resolve(root)) return false;
+    const relative = path.relative(root, path.resolve(root, target));
+    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) return false;
+    try {
+      const grants = await buildReviewReadGrants(root, []);
+      return grants[0]?.directory === true && await resolveReviewReadPath(target, root, grants) !== null;
+    } catch {
+      return false;
+    }
+  });
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   let candidate = value;

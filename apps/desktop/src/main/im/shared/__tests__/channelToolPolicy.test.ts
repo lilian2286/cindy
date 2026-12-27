@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { adaptExternalImGroupToExecutionSubject } from '@cindy/maker-shared/execution-policy';
 import { describe, expect, it } from 'vitest';
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
@@ -7,11 +11,45 @@ import {
   channelGuestForceConfirmMutatingToolCall,
   channelGuestForceConfirmToolCall,
   checkChannelDestructiveToolCall,
+  evaluateChannelGroupToolCall,
   isCindyMemoryToolCall,
   isGuestTurnAuthority,
   isReadOnlyChannelToolName,
   withGuestMemoryConfirmation,
 } from '../channelToolPolicy';
+
+it('auto-allows confined reads and rejects mutations, untrusted dispatchers and escaped paths', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'group-tools-'));
+  try {
+    const projectDir = path.join(root, 'project');
+    const outside = path.join(root, 'project-other');
+    await mkdir(projectDir);
+    await mkdir(outside);
+    await writeFile(path.join(projectDir, 'doc.md'), 'project');
+    await writeFile(path.join(outside, 'private.md'), 'private');
+    await symlink(outside, path.join(projectDir, 'link'), 'junction');
+    const subject = adaptExternalImGroupToExecutionSubject({ projectDir, settings: { guestPermission: 'read-only-project' } });
+    const check = (name: string, args: unknown) => evaluateChannelGroupToolCall(subject, name, args);
+    expect(await check('Read', { file_path: 'doc.md' })).toBe('allow');
+    expect(await check('Read', JSON.stringify({ path: path.join(projectDir, 'doc.md') }))).toBe('allow');
+    for (const name of ['Glob', 'Grep', 'find', 'search', 'ls']) {
+      expect(await check(name, { path: '.', pattern: '*.md' })).toBe('allow');
+    }
+    for (const name of ['Edit', 'Write', 'Bash', 'shell', 'WebFetch', 'WebSearch', 'mcp__other__Read', 'call_tool']) {
+      expect(await check(name, { path: 'doc.md' })).toBe('deny');
+    }
+    for (const file_path of ['../project-other/private.md', outside, 'link/private.md', '', null]) {
+      expect(await check('Read', { file_path })).toBe('deny');
+    }
+    expect(await check('Glob', { pattern: '../**' })).toBe('deny');
+    expect(await check('Read', { path: 'doc.md', file_path: outside })).toBe('deny');
+    expect(await check('Grep', { path: '.', command: 'write' })).toBe('deny');
+    expect(await evaluateChannelGroupToolCall(adaptExternalImGroupToExecutionSubject({ projectDir }),
+      'Read', { file_path: 'doc.md' })).toBe('deny');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('requires the command input for an ACP command approval', () => {
   const metadata = { acpToolKind: 'execute', acpPolicyToolName: 'Bash' };

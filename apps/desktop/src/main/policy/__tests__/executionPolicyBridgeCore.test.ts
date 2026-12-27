@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   adaptImBotToExecutionSubject,
+  adaptExternalImGroupToExecutionSubject,
+  adaptPluginImGroupToExecutionSubject,
   adaptSharedTaskToExecutionSubject,
   resolveHostExecutionSubject,
 } from '@cindy/maker-shared/execution-policy';
@@ -24,6 +26,7 @@ import { decodeSendOptions, encodeSendOptions } from '../../remote-agent/wire.js
 import {
   materializeTurnPermissionPolicy,
   resolveCanonicalForceConfirmToolCall,
+  resolveGroupTurnPolicy,
   resolveImBotTurnPermissionPolicy,
   resolvePeerInboxTurnPermissionPolicy,
   resolveSharedTaskGuestTurnPermissionPolicy,
@@ -31,6 +34,26 @@ import {
 } from '../executionPolicyBridgeCore.js';
 
 describe('executionPolicyBridgeCore wire compatibility and 4-engine invariants', () => {
+  it('uses hard send and session ceilings without channel approval callbacks', () => {
+    const options = { origin: { kind: 'im', channel: 'feishu' }, taskPermissionMode: 'bypassPermissions' } as const;
+    const chat = resolveGroupTurnPolicy(adaptPluginImGroupToExecutionSubject({}), options);
+    expect(chat.sendOptions).toEqual({ toolsDisabled: true });
+    const read = resolveGroupTurnPolicy(adaptExternalImGroupToExecutionSubject({
+      projectDir: '/repo', settings: { guestPermission: 'read-only-project' },
+    }), options);
+    expect(read.sessionOptions).toMatchObject({
+      workingDir: '/repo', projectDir: '/repo', readOnlyTools: true, extraDirs: [], writableDirs: [], makerMemoryEnabled: false,
+    });
+    expect(read.effectivePermissionMode).toBe('ask');
+    expect(read.sendOptions).toEqual({});
+    expect(resolveGroupTurnPolicy(adaptExternalImGroupToExecutionSubject({
+      settings: { guestPermission: 'auto' },
+    }), options).sendOptions.turnPermissionPolicy?.forceConfirmToolCall).toBe(channelGuestForceConfirmToolCall);
+    const bound = resolveGroupTurnPolicy(adaptExternalImGroupToExecutionSubject({ isBoundUser: true }), options);
+    expect(bound.sessionOptions).toEqual({});
+    expect(bound.effectivePermissionMode).toBe('bypassPermissions');
+  });
+
   it('resolves exact canonical forceConfirmToolCall function references required by remote-agent/wire.ts', () => {
     expect(resolveCanonicalForceConfirmToolCall('none')).toBeUndefined();
     expect(resolveCanonicalForceConfirmToolCall('destructive')).toBe(channelForceConfirmToolCall);

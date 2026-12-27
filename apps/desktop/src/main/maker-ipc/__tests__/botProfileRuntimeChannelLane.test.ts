@@ -39,6 +39,90 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
+  it('changes the runtime epoch when the bound group project or tier changes', async () => {
+    let previous: { resolvedJson: string } | undefined;
+    const run = async (dir: string, guestPermission: 'auto' | 'same-as-owner') => {
+      seed('channel', 'im:feishu:app:g:group');
+      if (previous) state.rows.push([{ ...previous, profileVersion: 3 }]);
+      const snapshot = await hydrateBotProfileRuntime({
+        id: 'lane', agentKind: 'pi', model: 'm', workingDir: '/private', permissionMode: 'bypassPermissions',
+      }, { readChannelGroupPolicy: () => ({ guestPermission, projectDir: path.resolve(dir) }) });
+      previous = state.snapshots.at(-1);
+      return snapshot?.runtimeEpochChanged;
+    };
+    expect(await run('/one', 'auto')).toBe(false);
+    expect(await run('/one', 'auto')).toBe(false);
+    expect(await run('/two', 'auto')).toBe(true);
+    expect(await run('/two', 'same-as-owner')).toBe(true);
+  });
+
+  it.each(['plugin', 'feishu'] as const)('keeps the %s group persona and only the explicitly shared memory summary', async channel => {
+    const route = channel === 'plugin' ? `im:plugin:0123456789ab:guest:${'a'.repeat(64)}` : 'im:feishu:app:g:group';
+    const projectDir = path.resolve('/bound-project');
+    for (const allowGuestMemory of [true, false]) {
+      seed('channel', route, { projectMode: true, memory: true, userContextSource: 'PRIVATE account', skills: ['private'] });
+      state.rows[1] = [{ displayName: '小满', description: '资料整理员' }];
+      const policy = vi.fn(() => ({
+        allowGroupPluginTools: true, guestPermission: 'read-only-project' as const, projectDir, allowGuestMemory,
+      }));
+      const opts: MakerSessionCreateOpts = {
+        id: 'lane', agentKind: 'pi', model: 'm', workingDir: '/isolated', permissionMode: 'bypassPermissions',
+        writableDirs: ['/private'], extraDirs: ['/another-project'], reviewReadPaths: ['/private'],
+        vendorOptions: { feishuChatId: 'g/group', orcaRole: 'lead' }, userPrompt: 'PRIVATE prompt',
+        makerMemoryIndexSnapshot: 'PRIVATE account', makerMemoryScopeKey: 'user', makerMemoryProjectDir: '/private',
+      };
+      const privateCatalog = vi.fn(async () => []);
+      const readProfileFolder = vi.fn(async () => ({
+        homeDir: '/private', systemPromptOverride: 'PRIVATE override', workspaceRules: 'PRIVATE rules',
+        coreMemorySummary: 'Shared summary',
+      }));
+      const snapshot = await hydrateBotProfileRuntime(opts, {
+        ...(channel === 'plugin' ? { readPluginImGroupPolicy: policy } : { readChannelGroupPolicy: policy }),
+        readProfileFolder, listLinkedProjectDirs: privateCatalog, listSkills: privateCatalog, listMcpServers: privateCatalog,
+        listToolsets: privateCatalog,
+      }, { persistSnapshot: false });
+      expect(policy).toHaveBeenCalledWith('bot', 'lane', route);
+      expect(opts.botProfilePrompt).toBe(SOUL.trim());
+      expect(prompt(opts)).toContain('资料整理员');
+      expect(prompt(opts)).not.toMatch(/PRIVATE|send_to_session|create_teammate|as_teammate|\/private/);
+      expect(prompt(opts).includes('Shared summary')).toBe(allowGuestMemory);
+      expect(readProfileFolder).toHaveBeenCalledTimes(allowGuestMemory ? 1 : 0);
+      expect(opts).toMatchObject({
+        workingDir: projectDir, projectDir, permissionMode: 'ask', readOnlyTools: true, extraDirs: [], writableDirs: [],
+        makerMemoryEnabled: false, makerMemoryIndexSnapshot: '', botUserProfilePrompt: '',
+      });
+      expect(opts.userPrompt).toBeUndefined();
+      expect(opts.vendorOptions?.orcaRole).toBeUndefined();
+      expect(opts.makerMemoryScopeKey).toBeUndefined();
+      expect(opts.reviewReadPaths).toBeUndefined();
+      expect(snapshot?.memoryRefs).toEqual([]);
+      expect(privateCatalog).not.toHaveBeenCalled();
+      expect(opts.botRuntimeProfile?.mcpPolicy).toEqual({ mode: 'allowlist', configured: [], catalog: [] });
+      expect(opts.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
+      expect(opts.botRuntimeProfile?.skillPolicy.configured).toEqual([]);
+    }
+  });
+
+  it.each([
+    [false, 'same-as-owner', 'ask'],
+    [true, 'chat', 'ask'],
+    [true, 'auto', 'auto'],
+    [true, 'same-as-owner', 'bypassPermissions'],
+  ] as const)('retains plugin group identity with grant=%s and tier=%s', async (allowGroupPluginTools, guestPermission, mode) => {
+    seed('channel', `im:plugin:0123456789ab:guest:${'a'.repeat(64)}`, { memory: true, userContextSource: 'PRIVATE' });
+    const opts: MakerSessionCreateOpts = {
+      id: 'lane', workingDir: '/isolated', model: 'm', agentKind: 'pi', permissionMode: 'bypassPermissions',
+    };
+    await hydrateBotProfileRuntime(opts, {
+      readPluginImGroupPolicy: () => ({ allowGroupPluginTools, guestPermission }),
+    }, { persistSnapshot: false });
+    expect(opts.permissionMode).toBe(mode);
+    expect(opts.botProfilePrompt).toBe(SOUL.trim());
+    expect(opts.makerMemoryEnabled).toBe(false);
+    expect(opts.botUserProfilePrompt).toBe('');
+    expect(opts.botRuntimeProfile?.mcpPolicy.configured).toEqual([]);
+  });
+
   it('isolates a plugin IM guest workspace and private memory while paired and canonical lanes retain native memory', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'plugin-im-workspace-'));
     try {
@@ -80,6 +164,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
       expect(guest.botRuntimeProfile?.toolsetPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
       expect(guest.botRuntimeProfile?.skillPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
       expect(prompt(guest)).not.toContain('PRIVATE');
+      expect(prompt(guest)).not.toContain(SOUL.trim());
       expect(deps.readProfileFolder).not.toHaveBeenCalled();
       expect(deps.readMemoryIndex).not.toHaveBeenCalled();
       expect(deps.listMcpServers).not.toHaveBeenCalled();

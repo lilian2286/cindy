@@ -1,4 +1,6 @@
 import type { BlueBubblesIM, DiscordIM, FeishuIM, ImFinalOutput, TelegramIM } from '@cindy/im';
+import { evaluateGroupExecutionPolicy, type ExecutionSubject, type GroupToolDecision } from '@cindy/maker-shared/execution-policy';
+import { evaluateChannelGroupToolCall } from './channelToolPolicy.js';
 
 export type TelegramToolTransport = Pick<
   TelegramIM,
@@ -130,11 +132,13 @@ export type ChannelToolScope = (
   | LaneTurnScope
   | HookTurnScope
 ) & {
+  readonly groupSubject?: ExecutionSubject;
   inputClientId?: string;
   commitChunkedFinal?: (output: ImFinalOutput) => Promise<void>;
 };
 
 interface ActiveScope {
+  groupSubject?: ExecutionSubject;
   sessionInstanceId: string;
   token: symbol;
   scope: ChannelToolScope;
@@ -150,11 +154,21 @@ export function beginChannelToolScope(args: {
   if (!args.sessionId) throw new Error('channel tool scope sessionId is required');
   if (!args.sessionInstanceId) throw new Error('channel tool scope sessionInstanceId is required');
   if (!args.scope.chatId.trim()) throw new Error('channel tool scope chatId is required');
+  const { groupSubject } = args.scope;
+  if (groupSubject) {
+    const group = evaluateGroupExecutionPolicy(groupSubject);
+    if (!group.admitted || args.scope.chatKind !== 'group'
+      || (groupSubject.sessionId !== undefined && groupSubject.sessionId !== args.sessionId)
+      || (groupSubject.zone === 'self') !== args.scope.requesterIsOwner) {
+      throw new Error('Group subject does not match the channel turn');
+    }
+  }
   const token = Symbol('channel-tool-scope');
   activeBySession.set(args.sessionId, {
     sessionInstanceId: args.sessionInstanceId,
     token,
     scope: args.scope,
+    groupSubject,
   });
   return () => {
     const active = activeBySession.get(args.sessionId);
@@ -170,6 +184,29 @@ export function readChannelToolScope(args: {
   const active = activeBySession.get(args.sessionId);
   if (!active || active.sessionInstanceId !== args.sessionInstanceId) return null;
   return active.scope;
+}
+
+export async function evaluateScopedGroupToolCall(args: {
+  sessionId: string;
+  sessionInstanceId: string;
+  inputClientId: string;
+  toolName: string;
+  input: unknown;
+}): Promise<GroupToolDecision> {
+  const active = activeBySession.get(args.sessionId);
+  if (!active?.groupSubject || active.sessionInstanceId !== args.sessionInstanceId) return 'deny';
+  const current = () => {
+    active.scope.assertCurrent?.();
+    return activeBySession.get(args.sessionId) === active && !!args.inputClientId
+      && active.scope.inputClientId === args.inputClientId;
+  };
+  try {
+    if (!current()) return 'deny';
+    const decision = await evaluateChannelGroupToolCall(active.groupSubject, args.toolName, args.input);
+    return current() ? decision : 'deny';
+  } catch {
+    return 'deny';
+  }
 }
 
 export function resetChannelToolScopeForTests(): void {

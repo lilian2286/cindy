@@ -4,6 +4,7 @@ import {
   adaptPeerInboxToExecutionSubject,
   adaptSharedTaskToExecutionSubject,
   assertSealedExecutionSubject,
+  evaluateGroupExecutionPolicy,
   evaluateTurnExecutionPolicy,
   type ExecutionSubject,
   type ForceConfirmProfile,
@@ -74,6 +75,25 @@ export function materializeTurnPermissionPolicy(
       ? { onInteractionStateChange: options.onInteractionStateChange }
       : {}),
     forceConfirmToolCall,
+  };
+}
+
+export function resolveGroupTurnPolicy(subject: ExecutionSubject, options: MaterializedTurnPolicyOptions) {
+  const group = evaluateGroupExecutionPolicy(subject);
+  const turn = evaluateTurnExecutionPolicy(subject, options);
+  const turnPermissionPolicy = materializeTurnPermissionPolicy(subject, options);
+  return {
+    ...group,
+    effectivePermissionMode: turn.effectivePermissionMode,
+    sendOptions: {
+      ...(group.toolsDisabled ? { toolsDisabled: true as const } : {}),
+      ...(turnPermissionPolicy ? { turnPermissionPolicy } : {}),
+    },
+    sessionOptions: {
+      ...(group.readOnlyTools ? { readOnlyTools: true as const } : {}),
+      ...(group.projectDir ? { workingDir: group.projectDir, projectDir: group.projectDir } : {}),
+      ...(subject.zone === 'external' ? { extraDirs: [], writableDirs: [], makerMemoryEnabled: false } : {}),
+    },
   };
 }
 

@@ -9,12 +9,20 @@ import type { GroupBotSettings } from '../../shared/groupBotSettings.js';
 import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammateGuide.js';
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
+import {
+  adaptExternalImGroupToExecutionSubject,
+  adaptPluginImGroupToExecutionSubject,
+  evaluateGroupExecutionPolicy,
+  evaluateTurnExecutionPolicy,
+  type ExternalGroupPolicySettings,
+} from '@cindy/maker-shared/execution-policy';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
+import { ensureBotChatOnlyWorkspaceDir } from './botProfileFolder.js';
 import { buildDefaultBotIdentity } from '../../shared/botProfileDefaults.js';
 import {
   buildBotContextTier,
@@ -114,7 +122,17 @@ export interface BotMemoryRuntimeRef {
 
 export type BotRuntimeFailureStage = 'prepare' | 'agent-start' | 'storage';
 
+export interface ChannelGroupRuntimeSettings extends ExternalGroupPolicySettings {
+  readonly senderId?: string | null;
+  readonly allowGroupPluginTools?: boolean;
+  readonly systemPrompt?: string;
+}
+
+type ReadChannelGroupPolicy = (botId: string, sessionId: string, routeKey: string) => ChannelGroupRuntimeSettings | null;
+
 export interface BotProfileRuntimeDeps {
+  readPluginImGroupPolicy?: ReadChannelGroupPolicy;
+  readChannelGroupPolicy?: ReadChannelGroupPolicy;
   getUserName?: () => string | null | undefined;
   prepareSharedSkills?: () => Promise<void>;
   listSkills?: (input: {
@@ -522,13 +540,33 @@ export async function hydrateBotProfileRuntime(
   );
   const isGuestGroupLane = row.role === 'group' && !isOwnerGroupLane;
   const pluginImGuest = row.role === 'channel' && isPluginImGuestRouteKey(row.routeKey);
-  const chatOnly = pluginImGuest || (row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? ''));
-  const readOnlyProject = groupId !== null && isReadOnlyProjectGroupLane(row.routeKey);
-  const restrictedGuest = chatOnly || readOnlyProject;
+  const readChannelPolicy = pluginImGuest ? deps.readPluginImGroupPolicy : deps.readChannelGroupPolicy;
+  const channelSettings = row.role === 'channel' && row.routeKey
+    ? readChannelPolicy?.(row.botId, opts.id, row.routeKey) : null;
+  const groupInput = { settings: channelSettings, senderId: channelSettings?.senderId, sessionId: opts.id };
+  const channelSubject = !channelSettings ? null : pluginImGuest
+    ? adaptPluginImGroupToExecutionSubject({
+        ...groupInput, routeKey: row.routeKey, allowGroupPluginTools: channelSettings.allowGroupPluginTools,
+      })
+    : adaptExternalImGroupToExecutionSubject(groupInput);
+  const channelGroup = channelSubject && evaluateGroupExecutionPolicy(channelSubject);
+  const anonymousPluginGuest = pluginImGuest && !channelGroup;
+  const chatOnly = anonymousPluginGuest || (row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? ''));
+  const readOnlyProject = channelGroup?.readOnlyTools || (groupId !== null && isReadOnlyProjectGroupLane(row.routeKey));
+  const restrictedGuest = chatOnly || readOnlyProject || !!channelGroup;
   const rawCapabilities = parseObject(version.capabilitiesJson);
-  if (pluginImGuest) {
+  if (pluginImGuest || channelGroup) {
     delete opts.userPrompt;
     delete opts.makerMemoryProjectDir;
+    delete opts.hostSkills;
+    delete opts.ghostRosterSnapshot;
+    delete opts.reviewReadPaths;
+    delete opts.imProjectQuery;
+    delete opts.restoreWorktreeTools;
+    delete opts.orcaRole;
+    opts.vendorOptions = { ...opts.vendorOptions };
+    delete opts.vendorOptions.orcaRole;
+    delete opts.vendorOptions[BOT_IM_CHANNELS_VENDOR_KEY];
   }
   const groupSettings = groupId
     ? (deps.readGroupBotSettings?.({ groupId, botId: row.botId }) ?? null)
@@ -537,13 +575,34 @@ export async function hydrateBotProfileRuntime(
     toolCapabilityVersion: 1, memory: false, userContextSource: '', skills: [], skillMode: 'allowlist',
     mcpServers: [], mcpMode: 'allowlist', toolsets: [], toolsetMode: 'allowlist',
   } : rawCapabilities);
-  opts.permissionMode = pluginImGuest ? 'ask' : effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
+  if (channelGroup && channelSubject && row.routeKey) {
+    if (!channelGroup.admitted) throw new Error('Group member is not admitted');
+    opts.permissionMode = evaluateTurnExecutionPolicy(channelSubject, {
+      taskPermissionMode: opts.permissionMode ?? 'ask',
+    }).effectivePermissionMode as MakerSessionCreateOpts['permissionMode'];
+    opts.extraDirs = [];
+    opts.writableDirs = [];
+    opts.projectDir = channelGroup.projectDir;
+    if (channelGroup.projectDir) {
+      if (!path.isAbsolute(channelGroup.projectDir) || path.resolve(channelGroup.projectDir) === path.parse(channelGroup.projectDir).root) {
+        throw new Error('Invalid group project directory');
+      }
+      opts.workingDir = channelGroup.projectDir;
+      opts.workspaceKind = 'project';
+    } else {
+      if (!pluginImGuest) opts.workingDir = await ensureBotChatOnlyWorkspaceDir(ownerScopedPath(), row.botId, row.routeKey);
+      opts.workspaceKind = 'dialogue';
+    }
+    if (channelGroup.readOnlyTools) opts.readOnlyTools = true;
+  } else {
+    opts.permissionMode = pluginImGuest ? 'ask' : effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
+  }
   if (chatOnly) {
     opts.extraDirs = [];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
-  } else if (readOnlyProject) {
+  } else if (readOnlyProject && groupId !== null) {
     opts.readOnlyTools = true;
     const attachmentsDir = botGroupAttachmentsPath(ownerScopedPath(), groupId);
     await mkdir(attachmentsDir, { recursive: true });
@@ -593,11 +652,12 @@ export async function hydrateBotProfileRuntime(
     workspaceRules?: string;
     coreMemorySummary?: string;
   } | null = null;
-  if (!pluginImGuest && deps.readProfileFolder && !opts.remoteHostId) {
+  const channelMemory = channelGroup?.allowGuestMemory === true && rawCapabilities.memory !== false;
+  if ((channelMemory || (!channelGroup && !pluginImGuest)) && deps.readProfileFolder && !opts.remoteHostId) {
     folderPrompt = await Promise.resolve(deps.readProfileFolder({ botId: row.botId }))
       .catch(() => null);
   }
-  const workspaceRules = folderPrompt?.workspaceRules?.trim() ?? '';
+  const workspaceRules = channelGroup ? '' : folderPrompt?.workspaceRules?.trim() ?? '';
   const coreMemorySummary = folderPrompt?.coreMemorySummary?.trim() ?? '';
   const botHomeDir = restrictedGuest ? '' : (folderPrompt?.homeDir.trim() ?? '');
   const workspaceDir = botHomeDir ? path.join(path.resolve(botHomeDir), 'workspace') : '';
@@ -692,7 +752,7 @@ export async function hydrateBotProfileRuntime(
   let runtimeSkillMode: 'inherit' | 'allowlist' = 'allowlist';
   if (projectContext) {
     resolvedSkills = [];
-  } else if (deps.listSkills) {
+  } else if (!restrictedGuest && deps.listSkills) {
     try {
       await joinSharedSkillPreparation(deps.prepareSharedSkills, 'bot-runtime');
       catalog = await deps.listSkills({
@@ -702,7 +762,7 @@ export async function hydrateBotProfileRuntime(
       });
       const frozenPaths = previousSnapshot && !followsProfile && Array.isArray(previousResolved?.skillResources)
         ? new Set((previousResolved.skillResources as Array<{ path?: unknown }>).map(entry => entry.path)) : null;
-      const official = restrictedGuest ? [] : catalog.filter(item => item.cindyOfficial &&
+      const official = catalog.filter(item => item.cindyOfficial &&
         item.enabled !== false && item.runtimeStatus !== 'failed' &&
         (!frozenPaths || frozenPaths.has(item.path?.trim() || null)));
       const officialNames = new Set(official.flatMap(item => [item.name.trim(), item.runtimeCommandName?.trim()].filter(Boolean)));
@@ -794,7 +854,7 @@ export async function hydrateBotProfileRuntime(
   let unavailableMcpServers: string[] = [];
   let runtimeMcpMode: 'inherit' | 'allowlist' = mcpMode;
   let mcpCatalogUnreadable = false;
-  if (!pluginImGuest && deps.listMcpServers) {
+  if (!restrictedGuest && deps.listMcpServers) {
     runtimeMcpMode = 'allowlist';
     try {
       mcpCatalog = await deps.listMcpServers({
@@ -866,7 +926,7 @@ export async function hydrateBotProfileRuntime(
   }
   const boundImChannels: readonly BotImChannel[] =
     fullLane ? (deps.listBotImChannels?.({ botId: row.botId }) ?? [])
-      : row.role === 'channel' && row.routeKey?.startsWith('im:imessage:') ? ['imessage'] : [];
+      : !restrictedGuest && row.role === 'channel' && row.routeKey?.startsWith('im:imessage:') ? ['imessage'] : [];
   if (boundImChannels.length > 0) {
     opts.vendorOptions = { ...(opts.vendorOptions ?? {}), [BOT_IM_CHANNELS_VENDOR_KEY]: [...boundImChannels] };
   }
@@ -932,11 +992,11 @@ export async function hydrateBotProfileRuntime(
       runtimeConfiguredMcpServers.push('cindy_imessage');
     }
   }
-  const identity = pluginImGuest ? '' : version.identitySource.trim() || profile.description;
+  const identity = anonymousPluginGuest ? '' : version.identitySource.trim() || profile.description;
   opts.botProfilePrompt = buildBotProfilePrompt({
     displayName: profile.displayName,
     identitySource: identity,
-    description: pluginImGuest ? '' : profile.description,
+    description: anonymousPluginGuest ? '' : profile.description,
   });
   const helperAvailable = !restrictedGuest && (!opts.remoteHostId || opts.agentKind === 'pi'
     || toolsetCatalog.some((item) => item.id === 'xdt_helper' && item.available !== false));
@@ -961,7 +1021,7 @@ export async function hydrateBotProfileRuntime(
     opts.extraDirs = mounted.extraDirs;
     opts.writableDirs = mounted.writableDirs;
   }
-  if (projectContext || (readOnlyProject && groupSettings?.projectMode !== 'project')) {
+  if (projectContext || (readOnlyProject && groupId !== null && groupSettings?.projectMode !== 'project')) {
     const linked = deps.listLinkedProjectDirs
       ? await deps.listLinkedProjectDirs({ botId: row.botId }).catch(() => [])
       : [];
@@ -977,9 +1037,9 @@ export async function hydrateBotProfileRuntime(
     }
   }
   const teammateMemoryAllowed = rawCapabilities.memory !== false;
-  const groupInstructions = row.role === 'group' ? (groupSettings?.systemPrompt.trim() ?? '') : '';
+  const groupInstructions = groupSettings?.systemPrompt.trim() ?? channelSettings?.systemPrompt?.trim() ?? '';
   const injectGuestReadOnlyMemory = restrictedGuest
-    && groupSettings?.allowGuestMemory === true
+    && (groupSettings?.allowGuestMemory === true || channelMemory)
     && teammateMemoryAllowed
     && coreMemorySummary.length > 0;
   const injectGroupProjectTeammateMemory = groupProjectLane
@@ -1008,6 +1068,8 @@ export async function hydrateBotProfileRuntime(
     ...(projectContext ? { projectMode: true } : {}),
     ...(teammates.length > 0 ? { teammates } : {}),
     contextSections: [
+      ...(channelGroup && profile.description.trim() && identity !== profile.description
+        ? [profile.description.trim()] : []),
       ...(isCollabLane && collabOrcaRole === 'lead' ? [
         `## Orca Collaboration Lead (${profile.displayName})\nYou lead this collaboration task as ${profile.displayName}. You can invite any teammate from your roster into this collaboration by passing their \`bot_id\` to \`create_worker\` or \`create_workers\` on server \`cindy_orca\` (they bring their own model, memory, skills, and capabilities), or create a temporary anonymous Worker without \`bot_id\`.`,
       ] : []),
@@ -1035,9 +1097,11 @@ export async function hydrateBotProfileRuntime(
       ...(projectMode && (config.memory === false || guestMemoryDenied) ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,
       ] : []),
-      buildBotProfileContextPrompt(profile.displayName, projectContext && (
-        opts.agentKind === 'pi' || opts.agentKind === 'claude-code' || opts.agentKind === 'codex'
-      )),
+      channelGroup
+        ? `Active Cindy Bot profile: ${profile.displayName}.`
+        : buildBotProfileContextPrompt(profile.displayName, projectContext && (
+            opts.agentKind === 'pi' || opts.agentKind === 'claude-code' || opts.agentKind === 'codex'
+          )),
       ...(fullLane && !projectContext
         ? [buildBotCapabilityContextPrompt({ helperAvailable, cindyAvailable,
           ownSkillsEnabled: promptCapabilities.ownSkillsEnabled,
@@ -1154,6 +1218,7 @@ export async function hydrateBotProfileRuntime(
     });
   const runtimeEpochSha256 = createHash('sha256').update(JSON.stringify({
     profileVersion: row.profileVersion,
+    ...(channelGroup ? { channelGroup, permissionMode: opts.permissionMode } : {}),
     profilePrompt: opts.botProfilePrompt ?? '',
     contextPrompt: opts.botProfileContextPrompt ?? '',
     userProfilePrompt: opts.botUserProfilePrompt ?? '',

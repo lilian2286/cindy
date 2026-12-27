@@ -1,9 +1,25 @@
+import {
+  resolveExternalGroupAccess,
+  type ExternalGroupGuestPermission,
+  type ExternalGroupPolicySettings,
+} from '@cindy/maker-shared/execution-policy';
 import type { BotModelRoute } from './botModelChain.js';
 import type { ModelGroupsConfig } from './modelGroups.js';
 
 export type GroupBotProjectMode = 'follow' | 'project' | 'none';
 export type GroupBotWhoCanAsk = 'all' | 'trusted';
-export type GroupBotGuestPermission = 'chat' | 'read-only-project' | 'auto' | 'same-as-owner';
+export type GroupBotGuestPermission = ExternalGroupGuestPermission;
+export type GroupBotActivationMode = 'mention' | 'always';
+
+export interface GroupBotReplyFormatSettings {
+  summaryEnabled?: boolean;
+  summaryThresholdChars?: number;
+}
+
+export interface ExternalGroupBotSettings extends GroupBotSettings {
+  activationMode: GroupBotActivationMode;
+  replyFormat: GroupBotReplyFormatSettings;
+}
 export type GroupBotModelAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 
 export interface GroupBotModelRouteOverride {
@@ -185,6 +201,37 @@ export function normalizeGroupBotSettings(raw?: Partial<GroupBotSettings> | null
     idleGuestLimitEnabled,
     idleGuestLimitMax,
   };
+}
+
+export function normalizeExternalGroupBotSettings(
+  raw?: Partial<ExternalGroupBotSettings> | null,
+): ExternalGroupBotSettings {
+  const { summaryEnabled, summaryThresholdChars } = raw?.replyFormat ?? {};
+  return {
+    ...normalizeGroupBotSettings(raw),
+    activationMode: raw?.activationMode === 'always' ? 'always' : 'mention',
+    replyFormat: {
+      ...(typeof summaryEnabled === 'boolean' ? { summaryEnabled } : {}),
+      ...(typeof summaryThresholdChars === 'number' && Number.isSafeInteger(summaryThresholdChars)
+        && summaryThresholdChars > 0 ? { summaryThresholdChars } : {}),
+    },
+  };
+}
+
+export function canGroupMemberAsk(
+  settings: ExternalGroupPolicySettings | null | undefined,
+  senderId: string | null | undefined,
+  isBoundUser: boolean,
+): boolean {
+  return resolveExternalGroupAccess(settings, senderId, isBoundUser) !== null;
+}
+
+export function resolveExternalGroupGuestPermission(
+  settings: ExternalGroupPolicySettings | null | undefined,
+  senderId: string | null | undefined,
+  isBoundUser: boolean,
+): GroupBotGuestPermission | null {
+  return resolveExternalGroupAccess(settings, senderId, isBoundUser);
 }
 
 export function normalizeGroupBotRuntimeState(raw?: Partial<GroupBotRuntimeState> | null): GroupBotRuntimeState {

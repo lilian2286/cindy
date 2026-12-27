@@ -18,6 +18,8 @@ export type SelfZoneOutlet =
 
 export type ExternalIngressSurface =
   | 'im-bot'
+  | 'external-im-group'
+  | 'plugin-im-group'
   | 'im-hook-guest'
   | 'cloud-group'
   | 'peer-inbox'
@@ -65,6 +67,8 @@ export interface ExternalCapabilities {
 }
 
 export interface ExternalIngressPolicy {
+  readonly projectDir?: string;
+  readonly allowGuestMemory?: boolean;
   readonly surface: ExternalIngressSurface;
   readonly tier: ExternalCapabilityTier;
   readonly admission: ExternalAdmissionMode;
@@ -270,6 +274,8 @@ function sealExternalSubject(
     plugins: policy.capabilities.plugins,
   });
   const frozenPolicy: ExternalIngressPolicy = Object.freeze({
+    ...(policy.projectDir !== undefined ? { projectDir: policy.projectDir } : {}),
+    ...(policy.allowGuestMemory !== undefined ? { allowGuestMemory: policy.allowGuestMemory } : {}),
     surface: policy.surface,
     tier: policy.tier,
     admission: policy.admission,
@@ -441,7 +447,191 @@ export type ImBotAdapterChannel =
   | 'slack'
   | 'generic';
 
+export type ExternalGroupGuestPermission = 'chat' | 'read-only-project' | 'auto' | 'same-as-owner';
+
+export interface ExternalGroupPolicySettings {
+  readonly whoCanAsk?: 'all' | 'trusted';
+  readonly trustedMemberIds?: readonly string[];
+  readonly guestPermission?: ExternalGroupGuestPermission;
+  readonly allowGuestMemory?: boolean;
+  readonly projectMode?: 'follow' | 'project' | 'none';
+  readonly projectDir?: string | null;
+}
+
+export interface ExternalGroupAdapterInput {
+  readonly settings?: ExternalGroupPolicySettings | null;
+  readonly senderId?: string | null;
+  readonly isBoundUser?: boolean;
+  readonly sessionId?: string;
+  readonly botId?: string | null;
+  readonly projectDir?: string | null;
+  readonly membersPaused?: boolean;
+}
+
+export interface PluginImGroupAdapterInput extends ExternalGroupAdapterInput {
+  readonly allowGroupPluginTools?: boolean;
+  readonly ownerPaired?: boolean;
+  readonly routeKey?: string | null;
+}
+
+export function resolveExternalGroupAccess(
+  settings: ExternalGroupPolicySettings | null | undefined,
+  senderId: string | null | undefined,
+  isBoundUser: boolean,
+): ExternalGroupGuestPermission | null {
+  if (isBoundUser === true) return 'same-as-owner';
+  if (settings?.whoCanAsk === 'trusted') {
+    const id = typeof senderId === 'string' ? senderId.trim() : '';
+    if (!id || !Array.isArray(settings.trustedMemberIds)
+      || !settings.trustedMemberIds.some(member => typeof member === 'string' && member.trim() === id)) return null;
+  }
+  const permission = settings?.guestPermission;
+  return permission === 'read-only-project' || permission === 'auto' || permission === 'same-as-owner'
+    ? permission : 'chat';
+}
+
+function externalGroupGuest(
+  surface: 'external-im-group' | 'plugin-im-group',
+  input: ExternalGroupAdapterInput,
+  toolsEnabled: boolean,
+): ExternalExecutionSubject {
+  const { settings } = input;
+  const access = resolveExternalGroupAccess(settings, input.senderId, false);
+  const admitted = access !== null && !input.membersPaused;
+  const permission = admitted && toolsEnabled ? access : 'chat';
+  const full = permission === 'same-as-owner';
+  const auto = permission === 'auto';
+  const readOnly = permission === 'read-only-project';
+  const project = settings?.projectMode === 'none' ? null
+    : settings?.projectMode === 'project' ? settings.projectDir : input.projectDir ?? settings?.projectDir;
+  const root = typeof project === 'string' ? project.trim() : '';
+  const projectDir = /^(?:[a-z]:)?[\\/][^\\/]/i.test(root) && !root.split(/[\\/]/).some(part => part === '.' || part === '..')
+    ? root : undefined;
+  return sealExternalSubject({
+    surface,
+    tier: full ? 'trusted' : auto ? 'ask-owner' : readOnly ? 'read-only' : 'chat-only',
+    admission: admitted ? 'now' : 'paused',
+    maxPermissionMode: full ? 'bypassPermissions' : auto ? 'auto' : 'ask',
+    forceConfirmProfile: full ? 'guest-memory-only' : auto ? 'guest-destructive' : 'none',
+    hardDenyDestructive: !full,
+    skipTurnPolicyInBypass: full,
+    confirmationSurface: 'channel',
+    sourceKind: 'group',
+    requesterAuthority: 'guest',
+    allowGuestMemory: admitted && settings?.allowGuestMemory === true,
+    ...(permission !== 'chat' && projectDir ? { projectDir } : {}),
+    capabilities: {
+      ...DENY_ALL_CAPABILITIES,
+      workspaceWrite: full ? 'allow' : auto ? 'ask' : 'deny',
+      plugins: full || auto ? 'ask' : 'deny',
+    },
+  }, { sessionId: input.sessionId });
+}
+
+export function adaptExternalImGroupToExecutionSubject(input: ExternalGroupAdapterInput): ExecutionSubject {
+  return input.isBoundUser === true
+    ? sealSelfSubject('im-owner', { sessionId: input.sessionId, botId: input.botId })
+    : externalGroupGuest('external-im-group', input, true);
+}
+
+export function adaptPluginImGroupToExecutionSubject(input: PluginImGroupAdapterInput): ExecutionSubject {
+  if (input.isBoundUser === true && input.ownerPaired === true
+    && (input.routeKey == null || parsePluginImRouteKey(input.routeKey)?.role === 'owner')) {
+    return adaptPluginImToExecutionSubject({
+      routeKey: input.routeKey, ownerPaired: true, senderIsOwner: true,
+      sessionId: input.sessionId, botId: input.botId,
+    });
+  }
+  return externalGroupGuest('plugin-im-group', input, input.allowGroupPluginTools === true);
+}
+
+export interface GroupExecutionPolicy {
+  readonly admitted: boolean;
+  readonly toolsDisabled: boolean;
+  readonly readOnlyTools: boolean;
+  readonly allowGuestMemory: boolean;
+  readonly projectDir?: string;
+}
+
+export function evaluateGroupExecutionPolicy(subject: ExecutionSubject): GroupExecutionPolicy {
+  assertSealedExecutionSubject(subject);
+  if (subject.zone === 'self') {
+    return { admitted: true, toolsDisabled: false, readOnlyTools: false, allowGuestMemory: false };
+  }
+  if (subject.surface !== 'external-im-group' && subject.surface !== 'plugin-im-group') {
+    throw new ExecutionPolicyIntegrityError('Expected a group execution subject.');
+  }
+  const { policy } = subject;
+  const admitted = policy.admission === 'now';
+  const readOnly = policy.tier === 'read-only';
+  const toolsDisabled = !admitted || policy.tier === 'chat-only' || (readOnly && !policy.projectDir);
+  return {
+    admitted,
+    toolsDisabled,
+    readOnlyTools: readOnly && !toolsDisabled,
+    allowGuestMemory: policy.allowGuestMemory === true,
+    projectDir: policy.projectDir,
+  };
+}
+
+export type GroupToolDecision = 'allow' | 'deny' | 'defer';
+
+function toolRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+function groupMemoryLookup(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'mcp__cindy_memory__call_tool') {
+    if (Object.keys(args).some(key => key !== 'name' && key !== 'args')) return false;
+    name = typeof args.name === 'string' ? args.name : '';
+    const inner = toolRecord(args.args);
+    if (!inner) return false;
+    args = inner;
+  }
+  if (!['memory_read', 'memory_search', 'knowledge_search'].includes(name)) return false;
+  if (args.scope !== 'project') return false;
+  if (Object.keys(args).some(key => !['filename', 'query', 'limit', 'scope'].includes(key))) return false;
+  return name === 'memory_read'
+    ? typeof args.filename === 'string' && /^[\w-]+\.md$/.test(args.filename)
+    : args.filename === undefined;
+}
+
+export async function evaluateGroupToolCall(
+  subject: ExecutionSubject,
+  toolName: string,
+  input: unknown,
+  isProjectPath: (projectDir: string, target: string) => Promise<boolean>,
+): Promise<GroupToolDecision> {
+  const policy = evaluateGroupExecutionPolicy(subject);
+  if (policy.toolsDisabled) return 'deny';
+  if (subject.zone === 'self') return 'defer';
+  const args = toolRecord(input);
+  const name = toolName.toLowerCase();
+  if (args && policy.projectDir && policy.allowGuestMemory && groupMemoryLookup(name, args)) return 'allow';
+  if (/^(?:memory_|knowledge_|bot_memory|mcp__cindy_memory__|mcp:cindy_memory|cindy_memory___|mcp_cindy_memory_)/.test(name)) return 'deny';
+  if (!policy.readOnlyTools) return 'defer';
+  if (!args || !policy.projectDir) return 'deny';
+  const read = name === 'read' || name === 'notebookread';
+  if (!read && !['ls', 'glob', 'grep', 'find', 'search'].includes(name)) return 'deny';
+  const fields = read ? ['file_path', 'path', 'notebook_path', 'offset', 'limit', 'pages', 'cell_id']
+    : ['path', 'pattern', 'glob', 'type', 'output_mode', 'limit', 'offset', 'head_limit', 'context',
+      '-A', '-B', '-C', '-i', '-n', 'multiline', 'literal', 'ignoreCase'];
+  if (Object.keys(args).some(key => !fields.includes(key))) return 'deny';
+  const paths = ['file_path', 'path', 'notebook_path'].filter(key => Object.hasOwn(args, key));
+  if (paths.length > 1 || (read && !paths.length)) return 'deny';
+  const target = paths.length ? args[paths[0]] : '.';
+  if (typeof target !== 'string' || !target.trim()) return 'deny';
+  for (const pattern of [args.glob, name === 'glob' || name === 'find' ? args.pattern : undefined]) {
+    if (pattern !== undefined && (typeof pattern !== 'string' || /\.\.|^[\\/]|[:\\{}\[\]]|[(,|]\//.test(pattern.trim()))) return 'deny';
+  }
+  return (await isProjectPath(policy.projectDir, target)) === true ? 'allow' : 'deny';
+}
+
 export interface ImBotAdapterInput {
+  readonly groupSettings?: ExternalGroupPolicySettings | null;
+  readonly senderId?: string | null;
+  readonly projectDir?: string | null;
   readonly channel: ImBotAdapterChannel;
   readonly isOwner?: boolean;
   readonly chatKind: 'direct' | 'group';
@@ -456,6 +646,11 @@ export interface ImBotAdapterInput {
 }
 
 export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): ExecutionSubject {
+  if (input.chatKind === 'group' && input.groupSettings !== undefined) {
+    return adaptExternalImGroupToExecutionSubject({
+      ...input, settings: input.groupSettings, isBoundUser: input.isOwner,
+    });
+  }
   if (input.isOwner === true) {
     return sealSelfSubject('im-owner', { sessionId: input.sessionId, botId: input.botId });
   }
@@ -645,6 +840,9 @@ export function adaptPeerInboxToExecutionSubject(input: PeerInboxAdapterInput = 
 }
 
 export interface PluginImAdapterInput {
+  readonly groupSettings?: ExternalGroupPolicySettings | null;
+  readonly senderId?: string | null;
+  readonly projectDir?: string | null;
   readonly routeKey?: string | null;
   readonly ownerPaired?: boolean;
   readonly senderIsOwner?: boolean;
@@ -655,6 +853,11 @@ export interface PluginImAdapterInput {
 }
 
 export function adaptPluginImToExecutionSubject(input: PluginImAdapterInput): ExecutionSubject {
+  if (input.chatKind === 'group') {
+    return adaptPluginImGroupToExecutionSubject({
+      ...input, settings: input.groupSettings, isBoundUser: input.senderIsOwner,
+    });
+  }
   const parsed = parsePluginImRouteKey(input.routeKey);
   const isOwnerLane =
     (parsed ? parsed.role === 'owner' : input.senderIsOwner === true)
