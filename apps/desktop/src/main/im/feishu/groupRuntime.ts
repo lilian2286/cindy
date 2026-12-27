@@ -41,6 +41,11 @@ export function readChannelGroupPolicy(botId: string, sessionId: string, routeKe
   };
 }
 
+export function readPreparedFeishuGroupPermissionMode(sessionId: string): string | undefined {
+  const group = preparing.getStore()?.group;
+  return group && group.sessionId === sessionId ? (group.turn.effectivePermissionMode ?? undefined) : undefined;
+}
+
 export function noteFeishuGroupRuntimeStarted(sessionId: string) {
   const entry = preparing.getStore();
   if (entry?.group?.sessionId === sessionId) entry.started = true;

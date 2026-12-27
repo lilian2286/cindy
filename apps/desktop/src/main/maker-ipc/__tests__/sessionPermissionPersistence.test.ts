@@ -209,6 +209,48 @@ describe('permission persistence without a live runtime', () => {
     }
   });
 
+  it.each([
+    { label: 'admits narrowed ask runtime under auto bot', dbMode: 'auto', liveMode: 'ask', scoped: true, current: true, expected: true },
+    { label: 'admits narrowed ask runtime under bypassPermissions bot', dbMode: 'bypassPermissions', liveMode: 'ask', scoped: true, current: true, expected: true },
+    { label: 'rejects widened auto runtime under ask bot', dbMode: 'ask', liveMode: 'auto', scoped: true, current: true, expected: false },
+    { label: 'rejects when scoped policy drifts before dispatch', dbMode: 'auto', liveMode: 'ask', scoped: true, current: false, expected: false },
+    { label: 'rejects unscoped narrowed ask runtime under auto bot', dbMode: 'auto', liveMode: 'ask', scoped: false, current: true, expected: false },
+  ] as const)('enforces scoped Feishu group runtime permission ceiling: $label', async ({ dbMode, liveMode, scoped, current, expected }) => {
+    sqlite.exec(`UPDATE sessions SET permission_mode = '${dbMode}' WHERE id = 'chat';
+      INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','${dbMode}',1);
+      INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','channel','im:feishu:cli_test:g:oc_test');`);
+    const { session, send } = welcomeRuntime('lane', 'codex');
+    await session.setPermissionMode(liveMode);
+    let policyCurrent = true;
+    let guard!: () => void;
+    let cleanup: (() => void) | undefined;
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+      onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+    });
+    try {
+      const result = withImPermissionAttempt(session, () => session.send('group guest input', {
+        afterTurnReserved: () => beginTemporaryImPermission(session, release => { cleanup = release; }, () => {}, {
+          mode: liveMode,
+          enforceTurnPolicy: false,
+          isCurrent: () => policyCurrent,
+          ...(scoped ? { scopedGroupSession: true } : {}),
+        }),
+        onAccepted: () => { policyCurrent = current; },
+      }));
+      if (expected) {
+        await expect(result).resolves.toMatchObject({ accepted: true });
+        expect(send).toHaveBeenCalledOnce();
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(send).not.toHaveBeenCalled();
+      }
+    } finally {
+      cleanup?.();
+      await session.close();
+    }
+  });
+
   it('admits an ordinary input once after the writer releases its send fence', async () => {
     vi.useFakeTimers();
     const { session, send } = welcomeRuntime();

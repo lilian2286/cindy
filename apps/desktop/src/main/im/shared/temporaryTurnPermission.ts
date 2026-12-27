@@ -9,7 +9,21 @@ interface ImPermissionAttempt {
     mode: string;
     generation: number;
     isCurrent?: () => boolean;
+    scopedGroupSession?: boolean;
   };
+}
+
+const SCOPED_PERMISSION_RANK: Readonly<Record<string, number>> = {
+  ask: 0,
+  acceptEdits: 1,
+  auto: 2,
+  bypassPermissions: 3,
+};
+
+export function isScopedPermissionWithinCeiling(mode: string, ceiling: string): boolean {
+  const modeRank = SCOPED_PERMISSION_RANK[mode];
+  const ceilingRank = SCOPED_PERMISSION_RANK[ceiling];
+  return modeRank !== undefined && ceilingRank !== undefined && modeRank <= ceilingRank;
 }
 
 const imPermissionAttempt = new AsyncLocalStorage<ImPermissionAttempt>();
@@ -36,7 +50,7 @@ export async function beginTemporaryImPermission(
   session: Session,
   setCleanup: (cleanup: () => void) => void,
   warn: (error: unknown) => void,
-  limit?: { mode?: 'ask' | 'auto'; enforceTurnPolicy: boolean; isCurrent(): boolean },
+  limit?: { mode?: 'ask' | 'auto'; enforceTurnPolicy: boolean; isCurrent(): boolean; scopedGroupSession?: boolean },
 ): Promise<void> {
   const previous = session.stablePermissionModeState;
   const mode = limit ? limit.mode : 'auto';
@@ -45,7 +59,11 @@ export async function beginTemporaryImPermission(
       (mode === 'auto' && previous.mode !== 'bypassPermissions'))) {
     const attempt = limit && currentImPermissionAttempt(session);
     if (attempt) attempt.temporary = {
-      previous: previous.mode, mode: previous.mode, generation: previous.generation, isCurrent: limit.isCurrent,
+      previous: previous.mode,
+      mode: previous.mode,
+      generation: previous.generation,
+      isCurrent: limit.isCurrent,
+      ...(limit.scopedGroupSession ? { scopedGroupSession: true } : {}),
     };
     return;
   }
@@ -78,7 +96,11 @@ export async function beginTemporaryImPermission(
     if (await switching) {
       const attempt = currentImPermissionAttempt(session);
       if (attempt) attempt.temporary = {
-        previous: originalMode, mode, generation: previous.generation + 1, isCurrent: limit?.isCurrent,
+        previous: originalMode,
+        mode,
+        generation: previous.generation + 1,
+        isCurrent: limit?.isCurrent,
+        ...(limit?.scopedGroupSession ? { scopedGroupSession: true } : {}),
       };
     } else if (limit) {
       throw new Error('IM group permissions changed before dispatch');

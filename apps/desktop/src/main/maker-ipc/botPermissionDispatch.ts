@@ -1,5 +1,5 @@
 import type { Session } from '@cindy/maker-core';
-import { temporaryImPermissionForDispatch } from '../im/shared/temporaryTurnPermission.js';
+import { isScopedPermissionWithinCeiling, temporaryImPermissionForDispatch } from '../im/shared/temporaryTurnPermission.js';
 import { effectiveBotLanePermissionMode } from '../../shared/botGroupChat.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -192,8 +192,14 @@ export async function prepareBotPermissionDispatch(session: Session): Promise<()
       const expectedMode = effectiveBotLanePermissionMode(row.mode, row.role, row.routeKey);
       const live = session.stablePermissionModeState;
       const temporary = row.role === 'channel' ? temporaryImPermissionForDispatch(session) : undefined;
+      const matchesExpected = temporary
+        ? expectedMode === temporary.previous || (
+            temporary.scopedGroupSession === true
+            && isScopedPermissionWithinCeiling(temporary.mode, expectedMode)
+          )
+        : false;
       const permissionMatches = temporary
-        ? expectedMode === temporary.previous &&
+        ? matchesExpected &&
           temporary.isCurrent?.() !== false && live?.mode === temporary.mode && live.generation === temporary.generation
         : live?.mode === expectedMode;
       if (state.pending || state.revision !== revision || !permissionMatches) {

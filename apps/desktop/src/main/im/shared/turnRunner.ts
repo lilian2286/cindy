@@ -759,7 +759,7 @@ export function createTurnRunner(
         prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
           claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
       });
-      const result = await (item.companionGroup || channel === 'dingtalk'
+      const result = await (item.companionGroup || item.groupRuntime || channel === 'dingtalk'
         ? withImPermissionAttempt(session, dispatch)
         : dispatch());
       accepted = result.accepted;
@@ -2159,13 +2159,25 @@ export function createTurnRunner(
     userId: string,
     item: QueuedSend,
     policy: TurnPermissionPolicy | undefined,
+    session?: MakerSession,
   ): Parameters<typeof beginTemporaryImPermission>[3] {
     const group = item.groupRuntime;
     const effective = group?.turn.effectivePermissionMode;
     const groupModeLimit = effective === 'ask' || effective === 'auto' ? effective : undefined;
+    const scopedGroupSession = Boolean(
+      group
+      && session
+      && matchesFeishuGroupRuntime(session, group)
+      && session.stablePermissionModeState?.mode === group.turn.effectivePermissionMode,
+    );
     if (!item.companionGroup || !isImChatSettingsChannel(channel)) {
       if (!group) return;
-      return { mode: groupModeLimit, enforceTurnPolicy: Boolean(policy), isCurrent: () => isFeishuGroupScopeCurrent(group.scope) };
+      return {
+        mode: groupModeLimit,
+        enforceTurnPolicy: Boolean(policy),
+        isCurrent: () => isFeishuGroupScopeCurrent(group.scope),
+        ...(scopedGroupSession ? { scopedGroupSession: true } : {}),
+      };
     }
     const { botId, companionId, chatId } = item.companionGroup;
     const groupChannel = channel;
@@ -2181,6 +2193,7 @@ export function createTurnRunner(
     return {
       mode,
       enforceTurnPolicy: Boolean(policy),
+      ...(scopedGroupSession ? { scopedGroupSession: true } : {}),
       isCurrent: () => {
         if (!isFeishuGroupScopeCurrent(group?.scope)) return false;
         const current = im.getStatus();
@@ -2610,7 +2623,7 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...groupSend,
         afterTurnReserved: async () => {
-          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
+          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy, state.makerSession);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
             item.turn.hostTurnLeaseRelease = cleanup;
@@ -5806,7 +5819,7 @@ export function createTurnRunner(
         ...retryAutoReviewSend.sendOptions,
         ...groupSend,
         afterTurnReserved: async () => {
-          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
+          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy, state.makerSession);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(
             state.makerSession,

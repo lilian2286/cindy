@@ -1,4 +1,6 @@
 import type { Maker, PermissionMode } from '@cindy/maker-core';
+import { readPreparedFeishuGroupPermissionMode } from '../im/feishu/groupRuntime.js';
+import { isScopedPermissionWithinCeiling } from '../im/shared/temporaryTurnPermission.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { forgetCredentialGrants } from '../remote-agent/executor/credentialGrants.js';
 import { withSessionPermissionChange } from './sessionPermissionChange.js';
@@ -37,13 +39,17 @@ export function createBotPermissionSync(ports: {
         assertCurrent();
         repairedCanonicalSessionId = saved.canonicalSessionId;
         if (!mode) return;
+        const preparedGroupMode = readPreparedFeishuGroupPermissionMode(sessionId);
+        const targetMode = preparedGroupMode && isScopedPermissionWithinCeiling(preparedGroupMode, mode)
+          ? preparedGroupMode
+          : mode;
         const maker = getMakerIfReady();
         const live = maker?.getSession(sessionId);
-        const switching = !!live && live.stablePermissionModeState?.mode !== mode;
+        const switching = !!live && live.stablePermissionModeState?.mode !== targetMode;
         if (changed || switching) forgetCredentialGrants(sessionId);
         if (live && switching) {
           try {
-            await live.setPermissionMode(mode as PermissionMode);
+            await live.setPermissionMode(targetMode as PermissionMode);
           } catch (error) {
             assertCurrent();
             broadcastSessionPatched(sessionId, { permissionMode: mode });
