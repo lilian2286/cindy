@@ -37,6 +37,23 @@ function fixture(t, options = {}) {
   return { sockets, pushes, changes, tick: ms => t.mock.timers.tick(ms) };
 }
 
+test('execution health follows headless room leases, feed activity and teardown without a viewer', async t => {
+  const { changes, sockets } = fixture(t);
+  assert.equal(changes.executionHealth(), undefined);
+  const stop = changes.watchExecutor(actorId, { changes() {}, reconcile() {} });
+  const release = changes.watchExecutionRoom(groupId, '2');
+  await next();
+  accepted(sockets[0]);
+  frame(sockets[0], { type: 'changes', scope: actorScope, cursor: '7', changes: [{ type: 'membership.changed' }] });
+  assert.deepEqual(changes.executionHealth(), { connected: true, activeLaneCount: 1, lastCursor: '7', lastActivityAt: 1000 });
+  release();
+  assert.equal(changes.executionHealth().activeLaneCount, 0);
+  sockets[0].terminate();
+  assert.equal(changes.executionHealth().connected, false);
+  stop();
+  assert.equal(changes.executionHealth(), undefined);
+});
+
 test('a Device Link list uses only actor scope and expires without more controller reads', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   changes.watchList(actorId, [groupId]);

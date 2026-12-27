@@ -1,6 +1,7 @@
 import { ghostDeclaresHiddenTasks, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
-import { BOT_IM_PLUGIN_STATUSES, isPluginImExternalId, normalizePluginImPairingCandidates, PLUGIN_IM_GROUP_TOOLS_SUPPORTED } from '../../shared/botImConnection.js';
+import { BOT_IM_PLUGIN_STATUSES, isPluginImExternalId, normalizePluginImPairingCandidates } from '../../shared/botImConnection.js';
+import { enrichPluginImBridgeResult, PLUGIN_IM_BRIDGE_CAPABILITIES, pluginImBridgeContext } from '../../shared/pluginImBridge.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { hasPluginTaskApproval, hasPluginTargetApproval } from './taskCapability.js';
@@ -101,7 +102,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     getTeam: ['taskId', 'includeArchived'],
     setTeamPlan: ['taskId', 'plan'],
     releaseWorker: ['taskId', 'workerId', 'completedAt'],
-    send: ['taskId', 'requestKey', 'expectedRevision', 'text', 'context', 'attachments', 'contextAttachments', 'invocationId', 'relay', 'followUps', 'lane'],
+    send: ['taskId', 'requestKey', 'expectedRevision', 'text', 'context', 'attachments', 'contextAttachments', 'invocationId', 'relay', 'followUps', 'lane', 'meta'],
     getRun: ['runId', 'lane'],
     listRuns: ['taskId', 'after', 'limit', 'lane'],
     readMessages: ['taskId', 'after', 'limit', 'progressForRun', 'lane'],
@@ -190,6 +191,8 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   )
     return false;
   if (value.relay !== undefined && !validPluginTaskRelay(value.relay)) return false;
+  if (value.meta !== undefined && (!value.lane ||
+    pluginImBridgeContext(value.text as string, value.context as string | undefined, value.meta) === null)) return false;
   if (value.followUps !== undefined && value.followUps !== true) return false;
   if (value.progressForRun !== undefined && !requires('progressForRun')) return false;
   if (value.after !== undefined && !text(value.after, 1024)) return false;
@@ -302,8 +305,7 @@ export async function handlePluginTaskRequest(
         imProjects: true,
         imProjectOverrides: true,
         imProjectRestore: true,
-        companionImLanes: true,
-        companionImGroupPluginTools: PLUGIN_IM_GROUP_TOOLS_SUPPORTED,
+        ...PLUGIN_IM_BRIDGE_CAPABILITIES,
         messageAttachments: {
           kinds: PLUGIN_ATTACHMENT_KINDS, maxCount: PLUGIN_ATTACHMENT_MAX_COUNT, maxBytes: PLUGIN_ATTACHMENT_MAX_BYTES,
           maxItemBytes: PLUGIN_ATTACHMENT_MAX_ITEM_BYTES, attachmentOnly: true,
@@ -314,10 +316,17 @@ export async function handlePluginTaskRequest(
     };
   if (!deps.handler) return error('HOST_NOT_READY', 'Task service is not ready', true);
   try {
-    const data = await deps.handler(pluginId, value);
+    let request = value;
+    if (value.kind === 'send' && value.meta !== undefined) {
+      const { meta, ...send } = value;
+      const context = pluginImBridgeContext(send.text, send.context, meta);
+      if (context === null) return error('INVALID_REQUEST', 'Invalid IM bridge metadata');
+      request = { ...send, context };
+    }
+    const data = await deps.handler(pluginId, request);
     if (!permitted() || (needsTargets && !hasPluginTargetApproval(deps.getGhost(pluginId))))
       return error('PERMISSION_DENIED', 'Plugin task capability is unavailable');
-    return { ok: true, data };
+    return { ok: true, data: enrichPluginImBridgeResult(request, data) };
   } catch (err) {
     if (
       object(err) &&

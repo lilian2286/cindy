@@ -1,4 +1,6 @@
 import { createTaskPermissionBinding } from './pluginTaskPermissionCore.js';
+import { pluginImBridgeContext } from '../../../desktop/src/shared/pluginImBridge.js';
+import { readPluginTaskMessages } from '../../../desktop/src/main/maker-ipc/pluginTaskMessagesCore.js';
 import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
 import { preparePluginTaskCreation, type HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
@@ -415,13 +417,14 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     client: DbClient,
     taskId: string,
     check: () => void,
+    group = false,
   ): Promise<(PluginTaskView & { hidden: boolean }) | null> {
     check();
     const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, taskId)).limit(1);
     check();
     if (
       !row
-      || row.source !== 'plugin'
+      || row.source !== (group ? 'bot' : 'plugin')
       || row.remoteHostId
       || (row.orcaRole && row.orcaRole !== 'lead')
       || !['cc', 'codex', 'pi', 'acp'].includes(row.agentKind)
@@ -807,6 +810,49 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       delegationExecution: () => targetDelivery.delegationExecution(),
     },
     tasks: {
+      canRunGroupBots: () => !!(availableExecution()?.groupBots && unbind),
+      async groupBot(pluginId, request, assertWritable) {
+        const execution = deps.execution();
+        const bots = execution?.groupBots;
+        if (!execution?.tasks || !bots || !unbind) throw new PluginTaskError('HOST_NOT_READY', 'IM groups unavailable');
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || !unbind) throw new PluginTaskError('PERMISSION_DENIED', 'Task owner changed');
+        });
+        if (request.kind === 'listBindings') return bots.listBindings(pluginId, check);
+        if (request.kind === 'ensureLane') return serializeWrite(() => bots.ensureLane(pluginId, request, check));
+        if (request.kind === 'reportStatus') {
+          bots.observe(bots.assertImBinding(pluginId, request.botId), request.status === 'connected');
+          return { reported: true };
+        }
+        if (!('lane' in request) || !request.lane) throw new PluginTaskError('INVALID_REQUEST', 'Group lane required');
+        const { binding: entry, assertCurrent: guard, findImLane } = await bots.captureLane(pluginId, request.lane, check);
+        guard();
+        const { service, check: checkPolicy } = dispatch.createService({
+          pluginId, client, check: guard, queue: execution.tasks.queue(), readLiveSession: deps.getSession,
+          modelRouteSources: deps.modelRouteSources, getGhost: deps.getGhost, invocations: deps.invocations,
+          readSession: id => readPluginTaskSession(client, id, guard, true),
+          groups: { assertImBinding: bots.assertImBinding, findImLane },
+        });
+        if (request.kind === 'getRun') return service.getRun(pluginId, request.runId, request.lane);
+        if (request.kind === 'readMessages') return readPluginTaskMessages(pluginId, request, {
+          service, assertAccountCurrent: checkPolicy, readHistory: getMessagesForHistory,
+          drainPersistQueue: () => execution.tasks!.drain(request.taskId),
+        });
+        if (request.kind !== 'send' || request.followUps || (request.invocationId && !deps.invocations))
+          throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Unsupported IM group operation');
+        const context = request.meta === undefined ? request.context : pluginImBridgeContext(request.text, request.context, request.meta);
+        if (context === null) throw new PluginTaskError('INVALID_REQUEST', 'Invalid IM bridge metadata');
+        return serializeWrite(async () => {
+          checkPolicy();
+          const run = await service.send(pluginId, { ...request, context });
+          checkPolicy();
+          bots.observe(entry, true, request.meta?.seq);
+          return run;
+        });
+      },
       async list(pluginId, after = '', limit = 50, assertAuthorized) {
         const { client, check } = captureTaskDb(assertAuthorized);
         const rows = await listTaskReceipts(client, pluginId, 'create', null, after, limit);

@@ -45,6 +45,7 @@ export function createHostGroupChanges(ports: {
   let lifetime: AbortController | undefined;
   let connecting = false;
   let cursor = '0';
+  let lastActivityAt: number | null = null;
   let retryDelay = RECONNECT_MIN_MS;
   let retryNotBefore = 0;
   let identityBlocked = false;
@@ -205,6 +206,7 @@ export function createHostGroupChanges(ports: {
     executor = undefined;
     listUntil = 0; listRooms.clear(); desktopView = undefined; rooms.clear();
     cursor = '0'; retryNotBefore = 0;
+    lastActivityAt = null;
     resetConnection();
   }
   function watchActor(id: string): boolean {
@@ -340,6 +342,7 @@ export function createHostGroupChanges(ports: {
           const followed = roomId ? rooms.get(roomId) : undefined;
           if (roomId && followed) ports.history?.receive(startingActorId, roomId, { cursor: event.cursor, changes: event.changes }, followed.cursor);
           if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
+          if (executor && (!roomId || followed?.execution) && event.changes.length) lastActivityAt = Date.now();
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
             const interest = rooms.get(roomId);
@@ -429,6 +432,12 @@ export function createHostGroupChanges(ports: {
             throw Error('CHAT_CONNECTION_RETIRED');
         },
       };
+    },
+    executionHealth() {
+      if (!current() || !executor) return undefined;
+      const connected = ready && !!socket && socket.readyState === socket.OPEN;
+      return { connected, lastCursor: cursor, lastActivityAt,
+        activeLaneCount: connected ? [...rooms.values()].filter(room => room.execution).length : 0 };
     },
     watchExecutor(id: string, listener: HostGroupExecutionFeed): () => void {
       if (!watchActor(id)) return () => undefined;

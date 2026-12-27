@@ -34,6 +34,7 @@ export interface Wave4WiringDeps {
 }
 
 export interface Wave4StartupInput {
+  groupBots?: import('./headlessGroupBots.js').HeadlessGroupBots;
   current(): boolean;
   layout: BatchThreeInput['layout'];
   credentials: Store & BatchTwoInput['credentials'];

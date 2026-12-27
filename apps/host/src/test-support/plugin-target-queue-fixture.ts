@@ -427,12 +427,12 @@ export async function boundTargetQueue(t: TestContext, extra: {
   f.cleanup.after(() => queue.dispose());
   const title = extra.taskTitle;
   const worktrees = extra.worktrees?.(createHostWorktreeLifecycle(f.profile));
-  const bind = () => bindPluginTaskCreation({
+  const bind = (groupBots?: Parameters<typeof bindPluginTaskCreation>[1]['groupBots']) => bindPluginTaskCreation({
     profileDir: f.profile, admission, inputQueue: queue,
     ...(worktrees ? { getWorktreeLifecycle: () => worktrees } : {}),
     ...(title ? { agentGraph: { maker } as never, hostAutoTitle: { schedulePluginTaskTitle: title } as never } : {}),
     taskWriteAdmission,
-  }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
+  }, { current: () => true, plugins: () => f.runtime, groupBots, sessionCreated() {} });
   bind();
   const page = f.pages.get('query-full')!;
   const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };

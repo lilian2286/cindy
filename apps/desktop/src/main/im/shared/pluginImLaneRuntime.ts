@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { PLUGIN_IM_BINDINGS_CHANGED } from '@cindy/plugin-protocol';
 
@@ -19,6 +18,7 @@ import { ensureBotChannelLaneSession, findBotChannelLaneSession } from '../../lo
 import { botProfiles } from '../../localDb/schema.js';
 import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
 import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry.js';
+import { pluginImStorageRoute as routeFor } from '../../maker-ipc/pluginImTaskAdmissionCore.js';
 import { broadcastSessionCreated } from '../../maker-ipc/register.js';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 import {
@@ -186,13 +186,6 @@ function bindingGuard(binding: PluginImBinding): () => void {
     assertOwner();
     assertPluginImBinding(binding.pluginId, binding.botId, binding.generation);
   };
-}
-
-function routeFor(binding: PluginImBinding, lane: Pick<PluginImLaneView, 'routeKey' | 'chatType' | 'isOwnerLane' | 'permissionMode'>): string {
-  const sender = lane.isOwnerLane ? binding.ownerSenderId : undefined;
-  const key = createHash('sha256').update(JSON.stringify([lane.chatType, lane.routeKey, sender])).digest('hex');
-  const permission = lane.isOwnerLane && lane.permissionMode ? `:${lane.permissionMode}` : '';
-  return `im:plugin:${binding.id}:${lane.isOwnerLane ? 'owner' : 'guest'}:${key}${permission}`;
 }
 
 export function readPluginImLaneModelOverride(botId: string, sessionId: string, routeKey: string | null) {

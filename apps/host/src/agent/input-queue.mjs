@@ -167,6 +167,10 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     if (handoff.peerInbox) result.peerInbox = handoff.peerInbox;
     if (handoff.channelGuestInput) result.channelGuestInput = true;
+    if (taskInput && handoff.pluginImGroup) {
+      result.channelGuestInput = true;
+      result.toolsDisabled = true;
+    }
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
@@ -1879,7 +1883,8 @@ export function createInputQueue(deps) {
           return caller ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         };
         const enqueue = async (state, routeSignal) => {
-          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }), ...(handoff.privateTopic && { forPrivateTopicHandoff: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
+          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }),
+            ...(handoff.pluginImGroup && { forPluginImGroup: true }), ...(handoff.privateTopic && { forPrivateTopicHandoff: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
           const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
           const check = () => assertAdmitted(state);
           const checkCompanion = stored => {

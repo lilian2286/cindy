@@ -1369,12 +1369,14 @@ export function createHostServer(input) {
         const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
+        const groupBots = localClient ? await deps.groupBots?.() : undefined;
         send(response, 200, { ...health,
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
+          ...(groupBots === undefined ? {} : { groupBots }),
         });
         return;
       }

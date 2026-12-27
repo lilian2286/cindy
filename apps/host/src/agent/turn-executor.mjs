@@ -1315,6 +1315,8 @@ export function createTurnExecutor(deps) {
       turn.check();
       await turn.sendOpts.beforeProviderStart?.();
       const stored = await readExecutionSession(id);
+      if (stored.pluginImGroup && (!turn.clientId?.startsWith('plugin-task:') || turn.sendOpts.toolsDisabled !== true))
+        throwIpcError('PERMISSION_DENIED', 'Restricted IM group input required');
       assertLocalProvider(id, turn.createOpts);
       turn.check();
       historyFor(id).noteTurnStarted(id);

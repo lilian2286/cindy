@@ -6,6 +6,32 @@ export interface CreatePluginPageTask {
 
 export const PLUGIN_IM_BINDINGS_CHANGED = 'im-bindings-changed';
 
+export const PLUGIN_IM_BRIDGE_OPERATIONS = ['listBindings', 'ensureLane', 'send', 'getRun', 'readMessages'] as const;
+
+export interface PluginImBridgeQuote {
+  messageId?: string;
+  author: string;
+  text: string;
+}
+
+export interface PluginImBridgeMessageMeta {
+  seq?: string | number;
+  replyTo?: PluginImBridgeQuote;
+  groupContext?: Array<PluginImBridgeQuote & { timestamp?: number }>;
+  mentionedBot?: boolean;
+}
+
+export interface PluginImBridgeProgress {
+  summary?: string;
+  activityPhase?: 'typing' | 'thinking' | 'tool' | 'responding' | 'idle';
+}
+
+export interface PluginImBridgeMessages extends PluginImBridgeProgress {
+  progressForRun?: string;
+  items: Array<{ id: string; role: string; content: unknown; createdAt: number } & PluginImBridgeProgress>;
+  nextCursor: string | null;
+}
+
 export interface PluginImBindingView {
   id: string;
   botId: string;

@@ -36,7 +36,7 @@ interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
 
 export function bindPluginTaskCreation(
   services: TaskCreationServices,
-  input: { plugins(): PluginTaskRuntime | null; current(): boolean; sessionCreated(id: string): void },
+  input: { plugins(): PluginTaskRuntime | null; current(): boolean; sessionCreated(id: string): void; groupBots?: HostPluginTaskExecutionPorts['groupBots'] },
 ) {
   const runtime = input.plugins();
   if (!runtime?.bindTaskExecutionPorts) return;
@@ -117,6 +117,7 @@ export function bindPluginTaskCreation(
       })
     : undefined;
   runtime.bindTaskExecutionPorts({
+    groupBots: input.groupBots,
     taskPermissions,
     ...(services.getWorktreeLifecycle ? {
       worktrees: createHostPluginWorktreePorts(services.getWorktreeLifecycle, () => taskWriteAdmission.readOwnerStamp()),

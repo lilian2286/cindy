@@ -1,4 +1,7 @@
-import type { PluginTaskMessageRelay } from '../../shared/pluginTasks.js';
+import { createHash } from 'node:crypto';
+import { PLUGIN_IM_BRIDGE_CAPABILITIES } from '../../shared/pluginImBridge.js';
+import type { PluginImLaneView, PluginTaskMessageRelay } from '../../shared/pluginTasks.js';
+import { readPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 
 export interface PluginImTaskRoute {
   botId: string;
@@ -12,6 +15,7 @@ export interface PluginImTaskBinding {
   generation: string;
   ownerSenderId?: string;
   ownerRouteKey?: string;
+  allowGroupPluginTools?: boolean;
 }
 
 export interface PluginImTaskLane {
@@ -34,6 +38,43 @@ export interface PluginImTaskAdmission extends PluginImTaskRoute {
 
 export function isPluginImGuestRouteKey(routeKey: string | null | undefined): routeKey is string {
   return typeof routeKey === 'string' && /^im:plugin:[0-9a-f]{12}:guest:/.test(routeKey);
+}
+
+export function pluginImStorageRoute(
+  binding: PluginImTaskBinding,
+  lane: Pick<PluginImLaneView, 'routeKey' | 'chatType' | 'isOwnerLane' | 'permissionMode'>,
+): string {
+  const sender = lane.isOwnerLane ? binding.ownerSenderId : undefined;
+  const key = createHash('sha256').update(JSON.stringify([lane.chatType, lane.routeKey, sender])).digest('hex');
+  const permission = lane.isOwnerLane && lane.permissionMode ? `:${lane.permissionMode}` : '';
+  return `im:plugin:${binding.id}:${lane.isOwnerLane ? 'owner' : 'guest'}:${key}${permission}`;
+}
+
+export interface PluginImGroupPolicy {
+  kind: 'plugin-im-group';
+  botId: string;
+  pluginId: string;
+  bindingId: string;
+  generation: string;
+  preserveIdentity: true;
+  allowGroupPluginTools: boolean;
+  mode: 'chat' | 'plugin-tools';
+}
+
+export function readPluginImGroupPolicy(
+  botId: string, sessionId: string, routeKey: string | null | undefined,
+): PluginImGroupPolicy | null {
+  if (!isPluginImGuestRouteKey(routeKey)) return null;
+  const binding = readPluginImBindings().find(entry => entry.active && entry.botId === botId
+    && routeKey.startsWith(`im:plugin:${entry.id}:`));
+  if (!binding || !binding.lanes.some(lane => lane.sessionId === sessionId && lane.target === 'channel'
+    && lane.chatType === 'group' && !lane.isOwnerLane && pluginImStorageRoute(binding, lane) === routeKey)) return null;
+  const allowGroupPluginTools = binding.allowGroupPluginTools === true;
+  return {
+    kind: 'plugin-im-group', botId, pluginId: binding.pluginId, bindingId: binding.id, generation: binding.generation,
+    preserveIdentity: true, allowGroupPluginTools,
+    mode: allowGroupPluginTools && PLUGIN_IM_BRIDGE_CAPABILITIES.companionImGroupPluginTools ? 'plugin-tools' : 'chat',
+  };
 }
 
 export function isPairedPluginImLane(lane: PluginImTaskLane): boolean {

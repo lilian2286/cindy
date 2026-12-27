@@ -102,9 +102,9 @@ export function createPluginTaskDispatch() {
       }
     },
   };
-  function prepare(input: {
+  function createService(input: {
     pluginId: string;
-    request: TaskAction;
+    groups?: Pick<PluginTaskServiceDeps, 'assertImBinding' | 'findImLane'>;
     client: DbClient;
     queue: PluginTaskQueue;
     check(): void;
@@ -115,9 +115,7 @@ export function createPluginTaskDispatch() {
     scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
     invocations?: HostPluginInvocationPorts;
   }) {
-    const { request, pluginId, client, queue, invocations } = input;
-    if (request.lane !== undefined || (request.kind === 'send' && (request.relay !== undefined
-      || request.followUps !== undefined || (request.invocationId !== undefined && !invocations)))) unavailable();
+    const { pluginId, client, queue, invocations } = input;
     input.check();
     const read = () => readPluginTaskConfig(pluginId, { allowMigrate: false });
     const config = read();
@@ -131,6 +129,7 @@ export function createPluginTaskDispatch() {
     };
     const store = createPluginTaskStore(client);
     const service: PluginTaskService = createPluginTaskService({
+      ...input.groups,
       store: {
         ...store,
         async insert(row) {
@@ -189,7 +188,7 @@ export function createPluginTaskDispatch() {
         return route;
       },
       async dispatch(id, taskId, clientId, text, items = [], context, relay, contextItems = [], imAdmission) {
-        if (relay || imAdmission) unavailable();
+        if (imAdmission ? (!input.groups || !imAdmission.restricted || imAdmission.target !== 'channel') : relay || input.groups) unavailable();
         check();
         if (id !== pluginId || active.has(clientId)) unavailable();
         const runId = clientId.slice('plugin-task:'.length);
@@ -213,7 +212,11 @@ export function createPluginTaskDispatch() {
         const validate = async () => {
           check();
           if (active.get(clientId) !== attempt) throw new PluginTaskError('REQUEST_EXPIRED', 'Input expired');
-          await service.assertDispatch(pluginId, taskId);
+          if (imAdmission) {
+            const current = await service.readDispatchAdmission(taskId, clientId, pluginId);
+            if (!isDeepStrictEqual(current, imAdmission)) unavailable();
+            await service.assertImTaskDispatch(pluginId, taskId, imAdmission);
+          } else await service.assertDispatch(pluginId, taskId);
           check();
         };
         const assertPending = () => {
@@ -226,6 +229,7 @@ export function createPluginTaskDispatch() {
             assertPending();
             return queue.enqueueInput(taskId, clientId, text, pluginId, validate, {
               context, files, contextFiles, assertPending,
+              ...(imAdmission ? { pluginImGroup: true as const } : {}),
               onQueueAcceptanceStarted() {
                 assertPending();
                 started = true;
@@ -254,6 +258,13 @@ export function createPluginTaskDispatch() {
         return queue.cancel(taskId, ids, execution, mode === 'withdraw-failed', validate, check);
       },
     });
+    return { service, check };
+  }
+  function prepare(input: Parameters<typeof createService>[0] & { request: TaskAction }) {
+    const { request, pluginId } = input;
+    if (request.lane !== undefined || (request.kind === 'send' && (request.relay !== undefined
+      || request.followUps !== undefined || (request.invocationId !== undefined && !input.invocations)))) unavailable();
+    const { service, check } = createService(input);
     return async () => {
       check();
       const result = request.kind === 'send'
@@ -264,7 +275,7 @@ export function createPluginTaskDispatch() {
     };
   }
   return {
-    prepare, hooks,
+    prepare, createService, hooks,
     flush(pluginId?: string) {
       const jobs = [...pending].filter(([, id]) => !pluginId || id === pluginId);
       return jobs.length ? Promise.allSettled(jobs.map(([work]) => work)) : undefined;

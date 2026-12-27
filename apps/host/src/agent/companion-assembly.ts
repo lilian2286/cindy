@@ -2,6 +2,7 @@ import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../des
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
+import { readPluginImGroupPolicy } from '../../../desktop/src/main/maker-ipc/pluginImTaskAdmissionCore.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
@@ -282,7 +283,8 @@ export function createHostCompanionAssembly(ports: {
 }
 
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false } = {}) => {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false,
+    forPluginImGroup = false, forPrivateTopicHandoff = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
@@ -302,7 +304,9 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const privateTopic = stored.role === 'thread' && (forPrivateTopicHandoff || !forHandoff)
       ? await snapshot.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]) : null;
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
-    const permittedRole = stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||
+    const pluginGroup = stored.role === 'channel' && botId && !forUserInput && (!forHandoff || forPluginImGroup)
+      && readPluginImGroupPolicy(botId, sessionId, stored.routeKey) !== null;
+    const permittedRole = pluginGroup || stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||
       (forFeishuCard || !forHandoff && !forUserInput) && isHostRunnableCompanionLane(stored);
     const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
@@ -316,6 +320,7 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       && task.status === 'active' && stored.profileStatus === 'active';
     return {
       id: task.id, status: task.status, source: task.source, parentSessionId: task.parentSessionId, botId, companionEligible, companionReady, groupLane,
+      ...(pluginGroup ? { pluginImGroup: true } : {}),
       groupReady: groupLane && groupCanStart?.(sessionId) === true,
       remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
       agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,

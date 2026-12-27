@@ -51,6 +51,8 @@ import {
   type PluginTaskCapability,
 } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { validPluginTaskRequest } from '../../../desktop/src/main/cindy-brain/taskSlot.js';
+import { PLUGIN_IM_BRIDGE_OPERATIONS } from '@cindy/plugin-protocol';
+import { enrichPluginImBridgeResult, PLUGIN_IM_BRIDGE_CAPABILITIES } from '../../../desktop/src/shared/pluginImBridge.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostPluginCapabilityConsent } from './pluginCapabilityConsentCore.js';
@@ -115,6 +117,8 @@ export interface HostPluginPipeTargetsPorts {
 }
 
 export interface HostPluginPipeTasksPorts {
+  canRunGroupBots?(): boolean;
+  groupBot?(pluginId: string, request: PluginTaskRequest, check: () => void): Promise<unknown>;
   canDispatch?(): boolean;
   dispatch?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'send' | 'cancel' }>,
     check: () => void): Promise<PluginTaskRun>;
@@ -671,6 +675,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (payload.kind === 'capabilities') {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable'); }
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
+      const groupBots = canDispatch && ports.tasks.groupBot && ports.tasks.canRunGroupBots?.();
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
       const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
       return {
@@ -680,6 +685,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           experimental: true,
           operations: [
             ...HOST_PLUGIN_TASK_OPERATIONS,
+            ...(groupBots ? ['listBindings', 'ensureLane', 'reportStatus'] : []),
             ...(ports.tasks.models ? ['models' as const] : []),
             ...(canCreate ? ['create' as const] : []),
             ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
@@ -708,8 +714,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           imProjects: false,
           imProjectOverrides: false,
           imProjectRestore: false,
-          companionImLanes: false,
-          companionImGroupPluginTools: false,
+          ...(groupBots ? { ...PLUGIN_IM_BRIDGE_CAPABILITIES, companionImGroupOnly: true, companionImGroupPluginTools: false }
+            : { companionImLanes: false, companionImGroupPluginTools: false }),
           hiddenTasks: declaresHidden(),
         },
       };
@@ -717,6 +723,13 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     try {
       assertAuthorized();
       if (IM_PROJECT_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Shared IM projects are unavailable on this Host');
+      if ((IM_LANE_TASK_KINDS.has(payload.kind) || ('lane' in payload && payload.lane)) && ports.tasks.groupBot
+        && ports.tasks.canRunGroupBots?.() && (payload.kind === 'reportStatus' || PLUGIN_IM_BRIDGE_OPERATIONS.some(kind => kind === payload.kind))) {
+        assertWritable();
+        const result = await ports.tasks.groupBot(id, payload, assertWritable);
+        assertWritable();
+        return { ok: true, data: enrichPluginImBridgeResult(payload, result) };
+      }
       if (IM_LANE_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable on this Host');
       let data: unknown;
       switch (payload.kind) {

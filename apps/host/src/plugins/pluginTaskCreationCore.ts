@@ -33,6 +33,7 @@ export interface PluginTaskProjectTarget {
 }
 
 export interface HostPluginTaskExecutionPorts {
+  groupBots?: import('../assembly/headlessGroupBots.js').HeadlessGroupBots;
   capture(): (newSessionId?: string) => void;
   taskPermissions?: PermissionSource;
   tasks?: {

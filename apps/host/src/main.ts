@@ -10,6 +10,7 @@ import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
+import { assembleHeadlessGroupBots, type HeadlessGroupBots } from './assembly/headlessGroupBots.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
 import {
@@ -1143,6 +1144,7 @@ registerPersistedInboxBinding(createPersistedInboxBinding(() => {
 }, dialogueWorkspaceRoots, createLogger('host-inbox')));
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
+let groupBots: HeadlessGroupBots | undefined;
 let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
 let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
 let unsubscribeCompanionAuth: (() => void) | undefined;
@@ -2730,10 +2732,21 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot();
   const wave4Current = () => originalRuntimeCurrent() && account.realm === accountRealm && ownerDatabaseEpoch === databaseEpoch
     && modelAccess === originalModelAccess;
+  groupBots = telegramOwner && telegramGraph ? assembleHeadlessGroupBots({
+    owner: telegramOwner, maker: telegramGraph.maker, root: ownerScopedPath(dataDir, ownerId),
+    current: () => wave4Current() && !isAppSessionBoundaryPending() && !inputQueue.isHeldForDesktop()
+      && telegramOwner === getCurrentDbClientSnapshot() && telegramGraph === agentGraph,
+    companion: hostFeishuCompanionPorts(() => companionAssembly),
+    cloud: () => groupEntry?.executionHealth(), imConnected: () => telegram?.hasFeishuConnection() === true,
+    pluginRunning: id => plugins?.current() === true
+      && (plugins.node.stateOf(id) === 'running' || plugins.runtimeStates().states[id] === 'running'),
+    created: sessionDraftPorts.emitSessionCreated,
+    patch: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+  }) : undefined;
   productionOwner = startHostProductionOwnerWithLocalGroupRooms(completeWave4Startup, {
     current: wave4Current,
     ...wave4Wiring.startupSources({
-      current: wave4Current, layout, credentials, modelAccess: originalModelAccess, config: providerConfig,
+      current: wave4Current, layout, credentials, modelAccess: originalModelAccess, config: providerConfig, groupBots,
       modelGroups: hostModelGroups, fallback: runtimeSelection.maybeApplySessionRuntimeFallback,
       observeControl: runtimeSelection.broadcastBindingProjection, invalidateBot: publishCompanionProfileChanged,
       auxiliary: hostAuxiliaryModels, members: { ...sessionDirectoryPorts, getOrca: () => orca },
@@ -4591,6 +4604,7 @@ const serverDeps = {
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,
+  groupBots: () => groupBots?.snapshot().catch(() => null),
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
   requiresNativeOwnerEvent, workerChangeOwner,
@@ -5266,6 +5280,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   hostPeerInbox?.dispose();
   hostPeerInbox = null;
   groupEntry = null;
+  groupBots = undefined;
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   stopMultiboxAutoUpdate();

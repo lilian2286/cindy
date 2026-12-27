@@ -1,5 +1,5 @@
-import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-protocol';
-export type { PluginImBindingView, PluginPageTaskView } from '@cindy/plugin-protocol';
+import type { CreatePluginPageTask, PluginImBridgeMessageMeta, PluginImBridgeProgress, UpdatePluginPageTask } from '@cindy/plugin-protocol';
+export type { PluginImBindingView, PluginImBridgeMessageMeta, PluginImBridgeMessages, PluginImBridgeProgress, PluginPageTaskView } from '@cindy/plugin-protocol';
 import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
 import type { BotImPluginPairingCandidate, BotImPluginStatusKind } from './botImConnection.js';
@@ -75,7 +75,7 @@ export interface PluginBackgroundTask {
   updatedAt: number;
   running: boolean;
 }
-export interface PluginTaskRun {
+export interface PluginTaskRun extends PluginImBridgeProgress {
   runId: string;
   taskId: string;
   inputMessageId: string;
@@ -200,6 +200,7 @@ export type PluginTaskRequest = (
       kind: 'send';
       taskId: string;
       lane?: PluginImLaneRef;
+      meta?: PluginImBridgeMessageMeta;
       requestKey: string;
       expectedRevision: number;
       text: string;

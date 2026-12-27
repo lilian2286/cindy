@@ -12,6 +12,7 @@ import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskE
 const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
 
 interface TaskContent {
+  pluginImGroup?: true;
   context?: string;
   files: AgentInputSerializedFile[];
   contextFiles: AgentInputSerializedFile[];
@@ -46,6 +47,7 @@ function taskInput(clientId: string, original: string, { context, files, context
 }
 
 interface TaskHandoff {
+  pluginImGroup?: true;
   requireDurable: true;
   sourcePlugin: { pluginId: string; name?: string };
   autoReviewUserText?: string | { kind: 'delegated-continuation' };
@@ -118,7 +120,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         requireDurable: true,
         inheritTargetPlanMode: true,
         sourcePlugin: { pluginId },
-        autoReviewUserText: text,
+        ...(content.pluginImGroup ? { pluginImGroup: true as const } : { autoReviewUserText: text }),
         async validateTarget() {
           await guard();
           return { ok: true };

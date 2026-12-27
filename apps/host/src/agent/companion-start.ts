@@ -1,5 +1,6 @@
 import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
+import { readPluginImGroupPolicy } from '../../../desktop/src/main/maker-ipc/pluginImTaskAdmissionCore.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -109,9 +110,11 @@ export function createHostCompanionStart(ports: {
       ? await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [id]) : null;
     const privateTopicReady = !!privateTopic && privateTopic.botId === botId;
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
+    const pluginGroup = row.role === 'channel' && botId ? readPluginImGroupPolicy(botId, id, row.routeKey) : null;
     const check = () => {
       if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (!(isHostRunnableCompanionLane(row) || privateTopicReady) || !ports.authority(botId))))
+        || (!groupAccess && (!(isHostRunnableCompanionLane(row) || privateTopicReady || pluginGroup) || !ports.authority(botId)))
+        || (pluginGroup && readPluginImGroupPolicy(botId, id, row.routeKey)?.generation !== pluginGroup.generation))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };

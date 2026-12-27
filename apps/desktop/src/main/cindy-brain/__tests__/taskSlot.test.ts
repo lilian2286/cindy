@@ -15,6 +15,7 @@ describe('plugin task pipe', () => {
       send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => ghost, handler, isCurrent: () => true }) });
     const tasks = bridge.api.tasks;
     await expect(tasks.capabilities!()).resolves.toMatchObject({ companionImLanes: true, companionImGroupPluginTools: false,
+      companionImBridgeMeta: true, companionImRunSummary: true, companionImGroupPolicy: true,
       operations: expect.arrayContaining(['listBindings', 'setPairingCandidates']) });
     await expect(tasks.listBindings!()).resolves.toEqual([]);
     expect(handler).toHaveBeenLastCalledWith('p', { type: 'tasks-request', kind: 'listBindings' });
@@ -32,6 +33,28 @@ describe('plugin task pipe', () => {
       .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     expect(handler).toHaveBeenCalledTimes(3);
   });
+  it('admits only lane metadata, includes it in the fingerprinted context and preserves legacy sends', async () => {
+    const handler = vi.fn(async () => ({ runId: 'run', status: 'queued' }));
+    const deps = { getGhost: () => ghost, handler, isCurrent: () => true };
+    const send = { type: 'tasks-request', kind: 'send', text: 'question', context: 'provided',
+      taskId: 'task', requestKey: 'k', expectedRevision: 1, lane: { botId: 'bot', routeKey: 'room' } };
+    const replyTo = { author: 'Ada', text: 'quote' };
+    const meta = { seq: 0, mentionedBot: false, replyTo, groupContext: [{ ...replyTo, timestamp: 10 }] };
+    for (const invalid of [{ lane: undefined, meta }, { meta: { ...meta, allowGroupPluginTools: true } },
+      { meta: { ...meta, seq: 'bad\n' } }, { meta, context: 'a'.repeat(32768) }]) {
+      await expect(handlePluginTaskRequest('p', { ...send, ...invalid }, deps)).resolves.toMatchObject({
+        ok: false, error: { code: 'INVALID_REQUEST' },
+      });
+    }
+    expect(handler).not.toHaveBeenCalled();
+    await handlePluginTaskRequest('p', send, deps);
+    expect(handler).toHaveBeenLastCalledWith('p', send);
+    await expect(handlePluginTaskRequest('p', { ...send, meta }, deps)).resolves
+      .toMatchObject({ ok: true, data: { runId: 'run', activityPhase: 'typing' } });
+    expect(handler).toHaveBeenLastCalledWith('p', { ...send,
+      context: expect.stringContaining('<im-data>' + JSON.stringify({ seq: 0, replyTo, groupContext: meta.groupContext, mentionedBot: false }) + '</im-data>') });
+  });
+
   it('advertises companion lanes and forwards the lane only on supported task operations', async () => {
     const handler = vi.fn(async () => ({ accepted: true }));
     const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),

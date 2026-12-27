@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginTaskRoute } from '../../../../shared/pluginTasks.js';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler.js';
 import { withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock.js';
+import { readPluginImGroupPolicy } from '../../../maker-ipc/pluginImTaskAdmissionCore.js';
 
 const m = vi.hoisted(() => ({
   dir: '',
@@ -233,15 +234,22 @@ describe('bound IM plugin lanes', () => {
     await bindPluginImConnection(binding);
     const lane = await ensurePluginImLane(pluginId, group);
     const before = await findPluginImLane(pluginId, group);
+    const storageRoute = m.ensure.mock.calls[0]![0].routeKey;
+    const policy = () => readPluginImGroupPolicy(botId, lane.sessionId, storageRoute);
+    expect(policy()).toMatchObject({ kind: 'plugin-im-group', preserveIdentity: true, mode: 'chat', allowGroupPluginTools: false });
     const edit = { ...binding, connectionId: before.binding.id };
     await bindPluginImConnection({ ...edit, allowGroupPluginTools: true });
     expect(before.assertCurrent).toThrow('IM_BINDING_REQUIRED');
     const enabled = await findPluginImLane(pluginId, group);
     expect(enabled).toMatchObject({ sessionId: lane.sessionId, isOwnerLane: false, binding: { allowGroupPluginTools: true } });
+    expect(policy()).toMatchObject({ generation: enabled.binding.generation, allowGroupPluginTools: true, mode: 'chat' });
     await expect(listActivePluginImBindings(pluginId)).resolves.toMatchObject([{ allowGroupPluginTools: true }]);
     await bindPluginImConnection({ ...edit, allowGroupPluginTools: false });
     expect(enabled.assertCurrent).toThrow('IM_BINDING_REQUIRED');
+    expect(policy()?.allowGroupPluginTools).toBe(false);
     expect(pluginImConnectionViews(botId)).toMatchObject([{ allowGroupPluginTools: false }]);
+    await unbindPluginImConnection(edit.connectionId);
+    expect(policy()).toBeNull();
   });
 
   it('checks an identified sender before allocating either form of paired lane', async () => {
