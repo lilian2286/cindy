@@ -558,6 +558,101 @@ describe('feishu group inbound gate', () => {
       }
     });
   });
+
+  it('forwards non-mentioned group messages with ambient flag when groupActivation is always', async () => {
+    mocks.resolveReplyMessage.mockResolvedValue({
+      replyContext: {
+        author: 'Alice',
+        text: 'Should we deploy tonight?',
+      },
+    });
+    await runInScope(
+      createFeishuScope({
+        host: null,
+        guests: true,
+        groupActivation: (chatId) => (chatId === 'oc_ambient' ? 'always' : 'mention'),
+      }),
+      async () => {
+        try {
+          await connect();
+          const events = collectEvents();
+          const ambientMsg = groupMessage({
+            sender: STRANGER,
+            messageId: 'om_ambient_1',
+            text: 'What do you think?',
+            mentions: [],
+            parentId: 'om_quoted',
+          });
+          ambientMsg.message.chat_id = 'oc_ambient';
+          await mocks.eventHandlers['im.message.receive_v1']!(ambientMsg);
+
+          const mentionOnlyMsg = groupMessage({
+            sender: STRANGER,
+            messageId: 'om_mention_only_1',
+            text: 'Plain chatter',
+            mentions: [],
+          });
+          mentionOnlyMsg.message.chat_id = 'oc_mention_only';
+          await mocks.eventHandlers['im.message.receive_v1']!(mentionOnlyMsg);
+
+          expect(events).toHaveLength(1);
+          expect(events[0]).toMatchObject({
+            senderId: 'g/oc_ambient',
+            invoked: false,
+            ambient: true,
+            text: 'What do you think?',
+            replyContext: {
+              author: 'Alice',
+              text: 'Should we deploy tonight?',
+            },
+          });
+        } finally {
+          await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+          feishuEvents.removeAllListeners('message');
+        }
+      },
+    );
+  });
+
+  it('silently drops ambient messages from disallowed senders without sending stranger notice', async () => {
+    await runInScope(
+      createFeishuScope({
+        host: null,
+        guests: (_chatId, senderOpenId) => senderOpenId === 'ou_trusted',
+        groupActivation: 'always',
+      }),
+      async () => {
+        try {
+          await connect();
+          const events = collectEvents();
+          await mocks.eventHandlers['im.message.receive_v1']!(
+            groupMessage({
+              sender: STRANGER,
+              messageId: 'om_untrusted_ambient',
+              text: 'hello',
+              mentions: [],
+            }),
+          );
+          expect(events).toHaveLength(0);
+          expect(mocks.replyText).not.toHaveBeenCalled();
+
+          await mocks.eventHandlers['im.message.receive_v1']!(
+            groupMessage({
+              sender: 'ou_trusted',
+              messageId: 'om_trusted_ambient',
+              text: 'quick question',
+              mentions: [],
+            }),
+          );
+          expect(events).toHaveLength(1);
+          expect(events[0]?.ambient).toBe(true);
+        } finally {
+          await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+          feishuEvents.removeAllListeners('message');
+        }
+      },
+    );
+  });
 });
 
 describe('private topic notification ancestry', () => {

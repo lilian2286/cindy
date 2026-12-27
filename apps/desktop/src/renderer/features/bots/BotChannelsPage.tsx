@@ -583,12 +583,17 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
     mine.map((view) => {
       const status = statusPresentation(view);
       const identity = botImIdentityLabel(view);
+      const modeHint =
+        view.channel === 'feishu' && view.feishuAppMode === 'enterprise-self-built'
+          ? t('bots.channels.feishuMode.enterpriseSelfBuilt')
+          : '';
+      const hint = [identity, modeHint].filter(Boolean).join(' · ') || undefined;
       return (
         <SettingsRow
           key={view.id}
           lead={<ChannelIcon channel={view.channel} />}
           title={platformName(view)}
-          hint={identity || undefined}
+          hint={hint}
           value={
             <ChannelStatusValue
               status={{

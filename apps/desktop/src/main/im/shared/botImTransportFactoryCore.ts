@@ -13,6 +13,7 @@ import type { ImOrchestratorConfig } from './types.js';
 import type { ImOrchestrator } from './orchestrator.js';
 import type { BotImTransportInstance } from './botImConnectionCore.js';
 import { readBotImConnection, secretKeyPrefixFor } from './botImConnectionStore.js';
+import { feishuConnectionSettingsKey, readFeishuGroupBotPolicy } from './chatSettingsStore.js';
 import type { WechatIM } from '../wechat/WechatIMCore.js';
 
 export const DINGTALK_CONFIG: ImOrchestratorConfig = {
@@ -59,9 +60,24 @@ export function createBotImTransport(record: BotImConnectionRecord, bots: Return
     }
     case 'feishu': {
       const im = bots.createBotFeishuIM(prefix, id);
-      return { kind: channel, im, orchestrator: wireFeishuOrchestrator(im, FEISHU_ORCHESTRATOR_CONFIG, {
-        ...options, adapterPorts: adapters.feishu,
-      }) };
+      const settingsKey = feishuConnectionSettingsKey(id);
+      return {
+        kind: channel,
+        im,
+        orchestrator: wireFeishuOrchestrator(im, FEISHU_ORCHESTRATOR_CONFIG, {
+          ...options,
+          connectionId: id,
+          adapterPorts: adapters.feishu,
+          readGroupPolicy: (chatId) => {
+            const activation = read()?.groupActivation?.[chatId];
+            return readFeishuGroupBotPolicy(
+              settingsKey,
+              chatId,
+              activation ? { groupActivation: activation } : {},
+            );
+          },
+        }),
+      };
     }
     case 'wecom': {
       const im = bots.createBotWecomIM(prefix);

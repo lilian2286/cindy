@@ -7,6 +7,7 @@ import {
   cancelFeishuConnectionRegistration,
   startFeishuConnectionRegistration,
 } from '../botImFeishuRegistration';
+import { connectEnterpriseFeishuApp } from '../botImFeishuRegistrationCore';
 
 const begin: FeishuAppRegistrationBegin = {
   deviceCode: 'device-code',
@@ -169,5 +170,60 @@ describe('伙伴飞书扫码授权会话', () => {
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(statuses.at(-1)).toMatchObject({ status: 'expired' });
+  });
+});
+
+describe('Enterprise Self-Built Feishu App direct connection', () => {
+  it('binds a companion with enterprise-self-built appId and appSecret', async () => {
+    const addConnection = vi.fn(async () => ({ connection: { id: 'conn-ent-1' } }));
+    const res = await connectEnterpriseFeishuApp(
+      {
+        readBotStatus: async () => 'active',
+        activeOwnerKey: () => 'owner-1',
+        isOwnerBoundaryPending: () => false,
+        addConnection,
+      },
+      {
+        botId: 'bot-1',
+        appId: 'cli_enterprise_123',
+        appSecret: 'sec_enterprise_456',
+        service: 'lark',
+      },
+    );
+
+    expect(res).toEqual({ connection: { id: 'conn-ent-1' } });
+    expect(addConnection).toHaveBeenCalledWith(
+      {
+        botId: 'bot-1',
+        channel: 'feishu',
+        appId: 'cli_enterprise_123',
+        appSecret: 'sec_enterprise_456',
+        service: 'lark',
+        feishuAppMode: 'enterprise-self-built',
+      },
+      { shouldProceed: expect.any(Function) },
+    );
+  });
+
+  it('rejects missing credentials or inactive bots', async () => {
+    const base = {
+      readBotStatus: async () => 'active',
+      activeOwnerKey: () => 'owner-1',
+      isOwnerBoundaryPending: () => false,
+      addConnection: vi.fn(async () => ({ connection: { id: 'x' } })),
+    };
+
+    await expect(
+      connectEnterpriseFeishuApp(base, { botId: 'bot-1', appId: '', appSecret: 'sec', service: 'feishu' }),
+    ).rejects.toThrow(/appId is required/);
+    await expect(
+      connectEnterpriseFeishuApp(base, { botId: 'bot-1', appId: 'cli_1', appSecret: '', service: 'feishu' }),
+    ).rejects.toThrow(/appSecret is required/);
+    await expect(
+      connectEnterpriseFeishuApp(
+        { ...base, readBotStatus: async () => 'archived' },
+        { botId: 'bot-1', appId: 'cli_1', appSecret: 'sec', service: 'feishu' },
+      ),
+    ).rejects.toThrow(/BOT_INACTIVE/);
   });
 });

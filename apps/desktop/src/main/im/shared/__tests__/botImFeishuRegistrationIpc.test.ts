@@ -124,6 +124,7 @@ describe('伙伴飞书扫码授权 IPC', () => {
         appId: 'cli_registered',
         appSecret: 'registered-secret',
         service: 'lark',
+        feishuAppMode: 'personal-agent',
       },
       { ownerUserId: 'ou_owner', shouldProceed: expect.any(Function) },
     );

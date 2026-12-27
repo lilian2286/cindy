@@ -21,8 +21,10 @@ import { useConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-d
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Select } from '@/components/ui/select';
 import { SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
 import { FeishuReplyRows } from '@/components/settings/FeishuReplySettings';
@@ -30,12 +32,19 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import {
+  DEFAULT_FEISHU_GROUP_BOT_POLICY,
+  normalizeFeishuTrustedMemberIds,
   type BotIMessageConfig,
+  type BotImChannel,
   type BotImConnectionGroup,
   type BotImConnectionLane,
   type BotImConnectionListPayload,
   type BotImConnectionView,
   type BotImGroupActivationMode,
+  type FeishuGroupBotPolicy,
+  type FeishuGroupBotPolicyPatch,
+  type FeishuGroupGuestPermission,
+  type FeishuGroupWhoCanAsk,
 } from '../../../shared/botImConnection';
 import { useBotTranslation } from './botPronounContext';
 import {
@@ -52,6 +61,7 @@ import {
   removeBotImConnection,
   resetBotImConnectionLane,
   setBotImConnectionGroupActivation,
+  setBotImConnectionGroupPolicy,
   type BotImConnectionApi,
 } from './botImConnectionClient';
 
@@ -158,12 +168,23 @@ export function BotImConnectionDialog({
   const status = statusPresentation(connection);
   const identity = botImIdentityLabel(connection);
   const heading = title ?? platform;
-  const subtitleIdentity =
+  const feishuModeLabel =
+    connection.channel === 'feishu' && connection.feishuAppMode
+      ? t(
+          connection.feishuAppMode === 'enterprise-self-built'
+            ? 'bots.channels.feishuMode.enterpriseSelfBuilt'
+            : 'bots.channels.feishuMode.personalAgent',
+        )
+      : '';
+  const subtitleParts = [
     heading === identity
       ? platform
       : heading === platform
         ? identity
-        : [platform, identity].filter(Boolean).join(' · ');
+        : [platform, identity].filter(Boolean).join(' · '),
+    feishuModeLabel,
+  ].filter(Boolean);
+  const subtitleIdentity = subtitleParts.join(' · ');
 
   const edit = async () => {
     if (!api?.getIMessageConfig || loadingEdit || removing) return;
@@ -284,11 +305,14 @@ export function BotImConnectionDialog({
                   ) : null}
                 </SettingsBlock>
               ) : null}
-              {(connection.channel === 'telegram' || connection.channel === 'imessage') &&
-              connection.botContextId &&
+              {(connection.channel === 'telegram' ||
+                connection.channel === 'imessage' ||
+                connection.channel === 'feishu') &&
+              (connection.botContextId || connection.channel === 'feishu') &&
               botImConnectionGroupsSupported(api) ? (
                 <ConnectionGroups
                   api={api}
+                  channel={connection.channel}
                   connectionId={connection.id}
                   botName={botName}
                   refreshVersion={groupVersion}
@@ -366,11 +390,13 @@ export function BotImConnectionDialog({
 
 function ConnectionGroups({
   api,
+  channel,
   connectionId,
   botName,
   refreshVersion,
 }: {
   api: BotImConnectionApi | null;
+  channel: BotImChannel;
   connectionId: string;
   botName: string;
   refreshVersion: number;
@@ -379,6 +405,7 @@ function ConnectionGroups({
   const [groups, setGroups] = useState<BotImConnectionGroup[] | null>(null);
   const [error, setError] = useState<'load' | 'save' | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [expandedChatId, setExpandedChatId] = useState<string | null>(null);
   const latest = useRef(0);
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -402,7 +429,17 @@ function ConnectionGroups({
     (chatId: string, mode: BotImGroupActivationMode) => {
       const revision = ++latest.current;
       setGroups((current) =>
-        current ? current.map((g) => (g.chatId === chatId ? { ...g, activation: mode } : g)) : current,
+        current
+          ? current.map((g) =>
+              g.chatId === chatId
+                ? {
+                    ...g,
+                    activation: mode,
+                    ...(g.policy ? { policy: { ...g.policy, groupActivation: mode } } : {}),
+                  }
+                : g,
+            )
+          : current,
       );
       setError(null);
       void setBotImConnectionGroupActivation(apiRef.current, connectionId, chatId, mode)
@@ -422,13 +459,68 @@ function ConnectionGroups({
     [connectionId],
   );
 
+  const saveFeishuPolicy = useCallback(
+    (group: BotImConnectionGroup, patch: FeishuGroupBotPolicyPatch) => {
+      const revision = ++latest.current;
+      const basePolicy: FeishuGroupBotPolicy = group.policy ?? {
+        ...DEFAULT_FEISHU_GROUP_BOT_POLICY,
+        groupActivation: group.activation,
+      };
+      const merged: FeishuGroupBotPolicy = { ...basePolicy, ...patch };
+      const nextMode = merged.groupActivation;
+      setGroups((current) =>
+        current
+          ? current.map((g) =>
+              g.chatId === group.chatId ? { ...g, activation: nextMode, policy: merged } : g,
+            )
+          : current,
+      );
+      setError(null);
+      void setBotImConnectionGroupPolicy(
+        apiRef.current,
+        connectionId,
+        group.chatId,
+        nextMode,
+        patch,
+        group.chatName,
+      )
+        .then((payload) => {
+          if (revision === latest.current) setGroups(payload.groups);
+        })
+        .catch(() => {
+          if (revision !== latest.current) return;
+          setError('save');
+          void listBotImConnectionGroups(apiRef.current, connectionId)
+            .then((payload) => {
+              if (revision === latest.current) setGroups(payload.groups);
+            })
+            .catch(() => undefined);
+        });
+    },
+    [connectionId],
+  );
+
   if (groups === null && error !== 'load') return null;
-  if (groups !== null && groups.length === 0 && error === null) return null;
+  if (channel !== 'feishu' && groups !== null && groups.length === 0 && error === null) return null;
   return (
     <SettingsBlock className="flex flex-col gap-2 py-3">
-      <div className="text-12 font-medium text-[var(--text-primary)]">{t('bots.channels.groups.title')}</div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-12 font-medium text-[var(--text-primary)]">{t('bots.channels.groups.title')}</div>
+        {channel === 'feishu' ? (
+          <Button
+            type="button"
+            variant="secondary"
+            tone="quiet"
+            size="xs"
+            compact
+            onClick={() => setReloadToken((value) => value + 1)}
+          >
+            {t('bots.channels.groups.retry')}
+          </Button>
+        ) : null}
+      </div>
       <p className="text-11 leading-[1.5] text-[var(--text-tertiary)]">
-        {t('bots.channels.groups.hint', { name: botName })}
+        {t(channel === 'feishu' ? 'bots.channels.groups.feishuHint' : 'bots.channels.groups.hint', { name: botName })}
       </p>
       {error !== null ? (
         <p className="flex items-center gap-2 text-12 text-[var(--text-danger)]">
@@ -442,25 +534,197 @@ function ConnectionGroups({
           </button>
         </p>
       ) : null}
-      {(groups ?? []).map((group) => (
-        <div key={group.chatId} className="flex items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-12 text-[var(--text-primary)]">{group.chatName || group.chatId}</div>
-            <div className="text-11 text-[var(--text-tertiary)]">{group.chatId}</div>
+      {channel === 'feishu' && groups !== null && groups.length === 0 && error === null ? (
+        <p className="text-11 leading-[1.5] text-[var(--text-tertiary)]">
+          {t('bots.channels.groups.feishuEmpty')}
+        </p>
+      ) : null}
+      {(groups ?? []).map((group) => {
+        const isExpanded = channel === 'feishu' && expandedChatId === group.chatId;
+        const policy: FeishuGroupBotPolicy = group.policy ?? {
+          ...DEFAULT_FEISHU_GROUP_BOT_POLICY,
+          groupActivation: group.activation,
+        };
+        return (
+          <div key={group.chatId} className="flex flex-col gap-2">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-12 text-[var(--text-primary)]">{group.chatName || group.chatId}</div>
+                <div className="text-11 text-[var(--text-tertiary)]">{group.chatId}</div>
+              </div>
+              <SegmentedControl
+                aria-label={`${group.chatName || group.chatId} · ${t('bots.channels.groups.title')}`}
+                value={group.activation}
+                onValueChange={(mode) => setMode(group.chatId, mode)}
+                optionClassName="text-11"
+                options={(['mention', 'always'] as const).map((mode) => ({
+                  value: mode,
+                  label: t(`bots.channels.groups.mode.${mode}`),
+                }))}
+              />
+              {channel === 'feishu' ? (
+                <ChromeIconButton
+                  className="shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  aria-label={`${group.chatName || group.chatId} · ${t('bots.channels.groups.feishuPolicy.configure')}`}
+                  aria-expanded={isExpanded}
+                  onClick={() => setExpandedChatId(isExpanded ? null : group.chatId)}
+                >
+                  {isExpanded ? <ChevronUp size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+                </ChromeIconButton>
+              ) : null}
+            </div>
+            {channel === 'feishu' ? (
+              <Collapse open={isExpanded} inert={!isExpanded}>
+                {isExpanded ? (
+                  <FeishuGroupPolicyEditor
+                    group={group}
+                    policy={policy}
+                    onSave={(patch) => saveFeishuPolicy(group, patch)}
+                  />
+                ) : null}
+              </Collapse>
+            ) : null}
           </div>
-          <SegmentedControl
-            aria-label={`${group.chatName || group.chatId} · ${t('bots.channels.groups.title')}`}
-            value={group.activation}
-            onValueChange={(mode) => setMode(group.chatId, mode)}
-            optionClassName="text-11"
-            options={(['mention', 'always'] as const).map((mode) => ({
-              value: mode,
-              label: t(`bots.channels.groups.mode.${mode}`),
-            }))}
-          />
-        </div>
-      ))}
+        );
+      })}
     </SettingsBlock>
+  );
+}
+
+function FeishuGroupPolicyEditor({
+  group,
+  policy,
+  onSave,
+}: {
+  group: BotImConnectionGroup;
+  policy: FeishuGroupBotPolicy;
+  onSave: (patch: FeishuGroupBotPolicyPatch) => void;
+}) {
+  const { t } = useBotTranslation();
+  const [trustedDraft, setTrustedDraft] = useState(() => policy.trustedMemberIds.join(', '));
+  const [promptDraft, setPromptDraft] = useState(() => policy.systemPrompt ?? '');
+
+  useEffect(() => {
+    setTrustedDraft(policy.trustedMemberIds.join(', '));
+    setPromptDraft(policy.systemPrompt ?? '');
+  }, [policy.trustedMemberIds, policy.systemPrompt]);
+
+  const whoCanAskOptions: Array<{ value: FeishuGroupWhoCanAsk; label: string }> = [
+    { value: 'all', label: t('bots.channels.groups.feishuPolicy.whoCanAsk.all') },
+    { value: 'trusted', label: t('bots.channels.groups.feishuPolicy.whoCanAsk.trusted') },
+  ];
+  const guestPermissionOptions: Array<{ value: FeishuGroupGuestPermission; label: string }> = [
+    { value: 'chat', label: t('bots.channels.groups.feishuPolicy.guestPermission.chat') },
+    { value: 'read-only-project', label: t('bots.channels.groups.feishuPolicy.guestPermission.readOnlyProject') },
+    { value: 'auto', label: t('bots.channels.groups.feishuPolicy.guestPermission.auto') },
+    { value: 'same-as-owner', label: t('bots.channels.groups.feishuPolicy.guestPermission.sameAsOwner') },
+  ];
+
+  const commitTrusted = () => {
+    const ids = normalizeFeishuTrustedMemberIds(trustedDraft.split(/[\s,;]+/));
+    onSave({ trustedMemberIds: ids });
+  };
+
+  const commitPrompt = () => {
+    const trimmed = promptDraft.trim();
+    onSave({ systemPrompt: trimmed ? trimmed : null });
+  };
+
+  return (
+    <div
+      data-feishu-group-policy={group.chatId}
+      className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3"
+    >
+      <FormField label={t('bots.channels.groups.feishuPolicy.whoCanAskLabel')}>
+        {() => (
+          <Select
+            label={t('bots.channels.groups.feishuPolicy.whoCanAskLabel')}
+            size="compact"
+            width="full"
+            value={policy.whoCanAsk}
+            options={whoCanAskOptions}
+            onValueChange={(value) => {
+              if (value === 'all' || value === 'trusted') onSave({ whoCanAsk: value });
+            }}
+          />
+        )}
+      </FormField>
+      {policy.whoCanAsk === 'trusted' ? (
+        <FormField label={t('bots.channels.groups.feishuPolicy.trustedIdsLabel')}>
+          {(control) => (
+            <div className="flex items-center gap-2">
+              <Input
+                {...control}
+                mono
+                value={trustedDraft}
+                onChange={setTrustedDraft}
+                placeholder={t('bots.channels.groups.feishuPolicy.trustedIdsPlaceholder')}
+                spellCheck={false}
+              />
+              <Button type="button" variant="secondary" size="sm" compact onClick={commitTrusted}>
+                {t('bots.channels.groups.feishuPolicy.save')}
+              </Button>
+            </div>
+          )}
+        </FormField>
+      ) : null}
+      <FormField label={t('bots.channels.groups.feishuPolicy.guestPermissionLabel')}>
+        {() => (
+          <Select
+            label={t('bots.channels.groups.feishuPolicy.guestPermissionLabel')}
+            size="compact"
+            width="full"
+            value={policy.guestPermission}
+            options={guestPermissionOptions}
+            onValueChange={(value) => {
+              if (
+                value === 'chat' ||
+                value === 'read-only-project' ||
+                value === 'auto' ||
+                value === 'same-as-owner'
+              ) {
+                onSave({ guestPermission: value });
+              }
+            }}
+          />
+        )}
+      </FormField>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-12 text-[var(--text-primary)]">
+          {t('bots.channels.groups.feishuPolicy.allowGuestMemoryLabel')}
+        </span>
+        <Switch
+          aria-label={t('bots.channels.groups.feishuPolicy.allowGuestMemoryLabel')}
+          checked={policy.allowGuestMemory}
+          onCheckedChange={(checked) => onSave({ allowGuestMemory: checked })}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-12 text-[var(--text-primary)]">
+          {t('bots.channels.groups.feishuPolicy.summaryEnabledLabel')}
+        </span>
+        <Switch
+          aria-label={t('bots.channels.groups.feishuPolicy.summaryEnabledLabel')}
+          checked={policy.summaryEnabled === true}
+          onCheckedChange={(checked) => onSave({ summaryEnabled: checked })}
+        />
+      </div>
+      <FormField label={t('bots.channels.groups.feishuPolicy.systemPromptLabel')}>
+        {(control) => (
+          <div className="flex items-center gap-2">
+            <Input
+              {...control}
+              value={promptDraft}
+              onChange={setPromptDraft}
+              placeholder={t('bots.channels.groups.feishuPolicy.systemPromptPlaceholder')}
+            />
+            <Button type="button" variant="secondary" size="sm" compact onClick={commitPrompt}>
+              {t('bots.channels.groups.feishuPolicy.save')}
+            </Button>
+          </div>
+        )}
+      </FormField>
+    </div>
   );
 }
 

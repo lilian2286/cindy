@@ -18,8 +18,23 @@ import {
   createFeishuScope,
   registerDefaultScope,
   runInScope,
+  type FeishuGroupActivationMode,
+  type FeishuGroupActivationResolver,
+  type FeishuGuestsResolver,
   type FeishuScope,
+  type FeishuSummaryEnabledResolver,
 } from './moduleScope.js';
+import {
+  buildSummaryReplyCardV2,
+  extractFeishuReplySummary,
+  FEISHU_LONG_REPLY_SUMMARY_MAX_CHARS,
+  FEISHU_LONG_REPLY_SUMMARY_MIN_CHARS,
+  formatFeishuLongReplyWithSummary,
+  type FeishuFormattedLongReply,
+  type FeishuReplySummaryOptions,
+  type FeishuReplySummaryResult,
+  type SummaryReplyCardSpec,
+} from './replySummary.js';
 import * as wsClient from './wsClient.js';
 import * as storage from './storage.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -40,11 +55,31 @@ import type { FeishuRequestGuard } from './restHttp.js';
 
 const CONNECTED_FLUSH_RETRY_DELAYS_MS = [100, 300, 900, 2700] as const;
 
+export {
+  buildSummaryReplyCardV2,
+  extractFeishuReplySummary,
+  FEISHU_LONG_REPLY_SUMMARY_MAX_CHARS,
+  FEISHU_LONG_REPLY_SUMMARY_MIN_CHARS,
+  formatFeishuLongReplyWithSummary,
+};
+export type {
+  FeishuFormattedLongReply,
+  FeishuGroupActivationMode,
+  FeishuGroupActivationResolver,
+  FeishuGuestsResolver,
+  FeishuReplySummaryOptions,
+  FeishuReplySummaryResult,
+  FeishuSummaryEnabledResolver,
+  SummaryReplyCardSpec,
+};
+
 export interface FeishuIMOptions {
   secretKeyPrefix?: string;
   ipc?: boolean;
   registerAsDefault?: boolean;
-  guests?: boolean | ((chatId: string) => boolean);
+  guests?: FeishuGuestsResolver;
+  groupActivation?: FeishuGroupActivationResolver;
+  summaryEnabled?: FeishuSummaryEnabledResolver;
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
   requestGuard?: FeishuRequestGuard;
@@ -53,6 +88,9 @@ export interface FeishuIMOptions {
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
+  static readonly extractReplySummary = extractFeishuReplySummary;
+  static readonly formatLongReplyWithSummary = formatFeishuLongReplyWithSummary;
+  static readonly buildSummaryReplyCardV2 = buildSummaryReplyCardV2;
   readonly scope: FeishuScope;
   private readonly offImStatus: () => void;
   private readonly offRequestGuard?: () => void;
@@ -85,6 +123,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
+      ...(options.groupActivation !== undefined ? { groupActivation: options.groupActivation } : {}),
+      ...(options.summaryEnabled !== undefined ? { summaryEnabled: options.summaryEnabled } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
       requestGuard: options.requestGuard,
@@ -917,6 +957,18 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   replyMarkdownText(replyToMessageId: string, markdown: string): Promise<{ messageId: string }> {
     return outbound.replyMarkdownText(replyToMessageId, markdown);
+  }
+
+  setGuests(guests: FeishuGuestsResolver): void {
+    this.scope.setGuestsResolver(guests);
+  }
+
+  setGroupActivation(activation: FeishuGroupActivationResolver): void {
+    this.scope.setGroupActivationResolver(activation);
+  }
+
+  setSummaryEnabled(summaryEnabled: FeishuSummaryEnabledResolver): void {
+    this.scope.setSummaryEnabledResolver(summaryEnabled);
   }
 
   cardBindingGeneration(create = false): string | null {

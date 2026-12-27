@@ -20,8 +20,20 @@ import {
   HISTORY_IMAGE_MAX,
   HISTORY_FILE_MAX,
 } from './groupContext';
-import { createFeishuGroupTurnPermissionPolicy } from './permissionPolicy';
-import { readImChatSettings } from '../shared/chatSettingsStore.js';
+import {
+  DEFAULT_FEISHU_GROUP_BOT_POLICY,
+  type FeishuGroupBotPolicy,
+} from '../../../shared/botImConnection';
+import type { AmbientReplyJudge } from '../shared/ambientReplyJudge';
+import {
+  createFeishuGroupTurnPermissionPolicy,
+  isFeishuGroupMemberAllowed,
+} from './permissionPolicy';
+import {
+  feishuConnectionSettingsKey,
+  readFeishuGroupBotPolicy,
+  readImChatSettings,
+} from '../shared/chatSettingsStore.js';
 import { imChatPermissionMode } from '../shared/chatOverrides';
 import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
@@ -36,6 +48,8 @@ export interface FeishuAdapterPorts {
   channelToolsHint?(service: 'feishu' | 'lark'): string;
   reportDeliveryFailure(sessionId: string, text: string): Promise<void>;
   historyMediaToolsAvailable?: boolean;
+  ambientJudge?: AmbientReplyJudge;
+  describeCompanion?: (botId: string) => Promise<{ name: string; description: string }>;
 }
 
 function sessionSafeUserId(userId: string): string {
@@ -94,6 +108,10 @@ function cachedChatNameForNote(feishuIm: FeishuIM, chatId: string): string | nul
 
 export interface FeishuAdapterOptions {
   companionBotId?: string | (() => string | null);
+  connectionId?: string;
+  readGroupPolicy?: (chatId: string) => FeishuGroupBotPolicy;
+  ambientJudge?: AmbientReplyJudge;
+  describeCompanion?: () => Promise<{ name: string; description: string }>;
 }
 
 export function buildFeishuAdapterCore(
@@ -106,6 +124,12 @@ export function buildFeishuAdapterCore(
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
+  const resolveGroupPolicy = (chatId: string): FeishuGroupBotPolicy => {
+    if (options.readGroupPolicy) return options.readGroupPolicy(chatId);
+    const key = options.connectionId ? feishuConnectionSettingsKey(options.connectionId) : feishuIm.getBotAppId();
+    if (!key) return DEFAULT_FEISHU_GROUP_BOT_POLICY;
+    return readFeishuGroupBotPolicy(key, chatId);
+  };
   const isLark = () => feishuIm.getService() === 'lark';
   const channelLabel = () => isLark() ? 'Lark' : '飞书';
   const conversationPrefix = () => channelLabel() + ' · ';
@@ -141,6 +165,15 @@ export function buildFeishuAdapterCore(
       generatedTitlePrefix: conversationPrefix,
       workspaceKind: 'dialogue',
       ensureWorkingDir,
+      ...(options.connectionId
+        ? {
+            laneWorkingDirFor: async (_botAppId: string, userId: string) => {
+              const lane = decodeFeishuLaneUserId(userId);
+              if (!lane) return undefined;
+              return resolveGroupPolicy(lane.chatId).projectDir ?? undefined;
+            },
+          }
+        : {}),
       extraInsertColumns: (botAppId, userId, scopeKey) => ({
         feishuBotAppId: botAppId,
         feishuOpenId: scopeKey?.startsWith('feishu-topic:') ? scopeKey : userId,
@@ -210,13 +243,82 @@ export function buildFeishuAdapterCore(
       return userId === feishuIm.getOwnerOpenId() ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
 
+    ambientTurnGate: async (event) => {
+      const lane = decodeFeishuLaneUserId(event.senderId);
+      if (!lane) return 'proceed';
+      const policy = resolveGroupPolicy(lane.chatId);
+      if (policy.groupActivation !== 'always') return 'skip';
+      if (!isFeishuGroupMemberAllowed(policy, event.speaker?.id, event.speaker?.isOwner === true)) {
+        return 'skip';
+      }
+      const judge = options.ambientJudge ?? ports.ambientJudge;
+      if (!judge) return 'skip';
+      let botName = 'Cindy';
+      let botDescription = '';
+      const companionId =
+        typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+      try {
+        if (options.describeCompanion) {
+          const info = await options.describeCompanion();
+          if (info.name) botName = info.name;
+          botDescription = info.description ?? '';
+        } else if (companionId && ports.describeCompanion) {
+          const info = await ports.describeCompanion(companionId);
+          if (info.name) botName = info.name;
+          botDescription = info.description ?? '';
+        }
+      } catch {
+      }
+      let groupContext = '';
+      try {
+        const page = await feishuIm.fetchChatHistoryPage({
+          chatId: lane.chatId,
+          ...(lane.threadId ? { threadId: lane.threadId } : {}),
+          pageSize: 12,
+          excludeMessageId: event.messageId,
+        });
+        groupContext = page.messages
+          .map((m) => `${m.senderName || m.senderOpenId || (m.senderIsBot ? botName : 'member')}: ${m.text}`)
+          .join('\n');
+      } catch {
+      }
+      const verdict = await judge({
+        botName,
+        botDescription,
+        groupContext,
+        speaker: event.speaker?.name || event.speaker?.id || 'member',
+        text: event.text,
+        ...(event.replyContext
+          ? {
+              replyTo: {
+                author: event.replyContext.author || (event.replyContext.isBot ? botName : 'member'),
+                text: event.replyContext.text,
+              },
+            }
+          : {}),
+      });
+      return verdict === 'reply' ? 'proceed' : 'skip';
+    },
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
       if (event.speaker.isOwner === true) return undefined;
+      const lane = decodeFeishuLaneUserId(event.senderId);
+      const explicitPolicy = lane
+        ? options.readGroupPolicy
+          ? options.readGroupPolicy(lane.chatId)
+          : (() => {
+              const key = options.connectionId ? feishuConnectionSettingsKey(options.connectionId) : feishuIm.getBotAppId();
+              if (!key) return undefined;
+              return readImChatSettings('feishu', key, lane.chatId)?.guestPermission !== undefined
+                ? readFeishuGroupBotPolicy(key, lane.chatId)
+                : undefined;
+            })()
+        : undefined;
       return createFeishuGroupTurnPermissionPolicy(
         event.messageId,
         event.speaker.isOwner,
         isCompanion() ? 'destructive' : 'mutating',
+        lane && explicitPolicy ? { chatId: lane.chatId, policy: explicitPolicy } : undefined,
       );
     },
     turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
@@ -391,9 +493,13 @@ export function buildFeishuAdapterCore(
           log: ports.log,
         },
       });
-      if (!built && !replyPrefix) return null;
+      const groupSystemPrompt = resolveGroupPolicy(lane.chatId).systemPrompt?.trim() || '';
+      const systemPromptPrefix = groupSystemPrompt
+        ? `<group_instructions>\n${groupSystemPrompt}\n</group_instructions>\n\n`
+        : '';
+      if (!built && !replyPrefix && !systemPromptPrefix) return null;
       return {
-        agentText: `${built?.prefix ?? ''}${replyPrefix}${event.text}`,
+        agentText: `${systemPromptPrefix}${built?.prefix ?? ''}${replyPrefix}${event.text}`,
         contextSnapshot: captureImContext({
           groupPrefix: built?.displayPrefix,
           groupMessageCount: built?.messageCount,

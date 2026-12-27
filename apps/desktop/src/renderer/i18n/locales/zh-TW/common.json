@@ -16936,6 +16936,30 @@
         "mode": {
           "mention": "僅 @",
           "always": "全回應"
+        },
+        "feishuHint": "按群組設定 {{name}} 的發問範圍、觸發方式、權限層級與長回覆摘要。",
+        "feishuEmpty": "尚未發現飛書群組。將機器人加入群組後再重新載入。",
+        "feishuPolicy": {
+          "configure": "群組設定",
+          "whoCanAskLabel": "允許發問的成員",
+          "whoCanAsk": {
+            "all": "全部群組成員",
+            "trusted": "僅受信任成員"
+          },
+          "trustedIdsLabel": "受信任成員 open_id",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy（以逗號分隔）",
+          "guestPermissionLabel": "群組成員工具權限",
+          "guestPermission": {
+            "chat": "僅對話（不使用工具）",
+            "readOnlyProject": "唯讀專案",
+            "auto": "自動（敏感操作確認）",
+            "sameAsOwner": "與綁定帳號一致"
+          },
+          "allowGuestMemoryLabel": "允許群組成員寫入記憶",
+          "summaryEnabledLabel": "長回覆摘要摺疊",
+          "systemPromptLabel": "群組專屬提示詞",
+          "systemPromptPlaceholder": "選填，僅在此群組生效的指令",
+          "save": "儲存"
         }
       },
       "plugin": {
@@ -17033,7 +17057,11 @@
           "stepCreate": "在開放平台建立企業自建應用程式並新增機器人功能。在「權限管理」確認已開通讀取單聊訊息（im:message.p2p_msg:readonly）和以應用程式身分傳送訊息（im:message:send_as_bot）權限；接收群組 @ 訊息還需 im:message.group_at_msg:readonly。",
           "stepCredentials": "開啟應用程式的「憑證與基礎資訊」，複製 App ID 和 App Secret。",
           "stepConnect": "將憑證填入下方，點擊「連線{{service}}」建立連線。回到開放平台「事件與回呼」，將訂閱方式設為使用長連線接收事件，並新增接收訊息（im.message.receive_v1）事件。在回呼設定中選擇使用長連線接收回呼，並新增卡片回傳互動（card.action.trigger），讓卡片按鈕可用。完成版本發布，如需審核則等待通過，再傳送訊息給機器人並點擊卡片按鈕驗證。",
-          "confirm": "連線{{service}}"
+          "confirm": "連線{{service}}",
+          "modeLabel": "連線方式",
+          "modeQr": "掃碼快速設定",
+          "modeEnterprise": "企業自建應用程式",
+          "enterpriseDescription": "直接填入 App ID 與 App Secret，將{{service}}企業自建應用程式綁定給 {{name}}。"
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17137,6 +17165,10 @@
       "remoteEmpty": "在 {{device}} 的「設定 → IM 機器人」中接入平台，並交給 {{name}} 回覆。",
       "remoteShared": {
         "title": "{{device}} 上的其他平台"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "企業自建應用程式",
+        "personalAgent": "掃碼機器人"
       }
     },
     "voiceMode": {
@@ -30470,8 +30502,7 @@
     "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
     "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",

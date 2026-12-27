@@ -15,7 +15,17 @@ import { beginTemporaryImPermission, withImPermissionAttempt } from './temporary
 import { imText } from './imText';
 import { imChatIdOfLane } from './chatLanes.js';
 import { imChatMemberSettingsBotId, imCompanionChatSettingsBotId } from './guestGate.js';
-import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore.js';
+import {
+  feishuConnectionSettingsKey,
+  imChatMembersAllowed,
+  readFeishuGroupBotPolicy,
+  readImChatSettings,
+} from './chatSettingsStore.js';
+import {
+  isNonStallingFeishuGroupTier,
+  resolveFeishuGroupExecutionHandoff,
+} from '../feishu/permissionPolicy.js';
+import type { FeishuGroupBotPolicy } from '../../../shared/botImConnection';
 import { imChatSource } from './chatSources.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
@@ -102,7 +112,13 @@ import type {
   StreamingFinalizeOptions,
   StreamingTextHandle,
 } from '@cindy/im';
-import { decodeFeishuLaneUserId, markdownToBlueBubblesText, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
+import {
+  decodeFeishuLaneUserId,
+  FeishuIM,
+  markdownToBlueBubblesText,
+  reactToMessageAutomatically,
+  transformXdtRefs,
+} from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -255,6 +271,45 @@ function askMultiExtras(req: InteractionRequest) {
   return { askQuestions: req.questions, askSelections: new Map<number, Set<number>>() };
 }
 
+export function evaluateFeishuGroupPermissionInteraction(input: {
+  channel: string;
+  userId: string;
+  requesterIsOwner: boolean;
+  policy?: FeishuGroupBotPolicy;
+  toolName?: string;
+}): { block: false } | { block: true; reason: string } {
+  if (input.channel !== 'feishu') return { block: false };
+  const lane = decodeFeishuLaneUserId(input.userId);
+  if (!lane) return { block: false };
+  if (input.requesterIsOwner) return { block: false };
+  const handoff = resolveFeishuGroupExecutionHandoff({
+    chatId: lane.chatId,
+    isOwner: false,
+    policy: input.policy,
+  });
+  if (!isNonStallingFeishuGroupTier(handoff.tier) && handoff.allowOwnerDmApprovalCard) {
+    return { block: false };
+  }
+  return {
+    block: true,
+    reason:
+      handoff.denyReasonForBlockedTool ??
+      `[feishuGroupPolicy] Tool "${input.toolName ?? 'unknown'}" is unavailable in this group (${handoff.tier} tier).`,
+  };
+}
+
+export function formatFeishuGroupFinalReplyText(input: {
+  channel: string;
+  userId: string;
+  text: string;
+  policy?: FeishuGroupBotPolicy;
+}): string {
+  if (input.channel !== 'feishu' || !input.policy?.summaryEnabled) return input.text;
+  const lane = decodeFeishuLaneUserId(input.userId);
+  if (!lane) return input.text;
+  return FeishuIM.formatLongReplyWithSummary(input.text).text;
+}
+
 const PRE_DISPATCH_ACK_CLEANUP_TIMEOUT_MS = 1500;
 class DeferredImQueueClaim extends Error {}
 
@@ -288,6 +343,8 @@ interface TurnState extends MediaCollection {
   permissionWait?: AbortController;
   userId: string;
   scopeKey?: string;
+  requesterIsOwner?: boolean;
+  botContextId?: string;
   initialMessageText: string;
   sourceDescription?: string;
   reusesExistingSession?: boolean;
@@ -638,6 +695,7 @@ export interface ImTurnRunnerDeps {
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
   ) => Promise<boolean | void>;
   personalGuests?: { queueLimit: number };
+  instanceKey?: string;
 }
 
 export function createTurnRunner(
@@ -661,6 +719,24 @@ export function createTurnRunner(
   const claimedInputs = new Map<QueuedSend, SessionState>();
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
+
+  function resolveFeishuGroupPolicyForLane(
+    laneUserId: string,
+    botContextId?: string,
+  ): FeishuGroupBotPolicy | undefined {
+    if (channel !== 'feishu') return undefined;
+    const lane = decodeFeishuLaneUserId(laneUserId);
+    if (!lane) return undefined;
+    const settingsKey = deps.instanceKey?.startsWith('feishu#')
+      ? feishuConnectionSettingsKey(deps.instanceKey.slice('feishu#'.length))
+      : botContextId || adapter.getBotContextId?.() || '';
+    if (!settingsKey) return undefined;
+    try {
+      return readFeishuGroupBotPolicy(settingsKey, lane.chatId);
+    } catch {
+      return undefined;
+    }
+  }
 
   async function sendWithDirectTurn<T extends { accepted: boolean }>(
     item: QueuedSend,
@@ -1738,6 +1814,9 @@ export function createTurnRunner(
       args.requesterIsOwner,
       args.channelToolScope,
     );
+    turn.requesterIsOwner = effectiveRequesterIsOwner;
+    turn.botContextId = botContextId;
+    const feishuGroupPolicy = resolveFeishuGroupPolicyForLane(userId, botContextId);
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
@@ -1768,7 +1847,10 @@ export function createTurnRunner(
         : {}),
       ...(args.turnPermissionPolicy && !effectiveRequesterIsOwner
         ? {
-            turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
+            turnPermissionPolicy:
+              feishuGroupPolicy?.allowGuestMemory === true
+                ? args.turnPermissionPolicy
+                : withGuestMemoryConfirmation(args.turnPermissionPolicy),
           }
         : {}),
       ...(effectiveRequesterIsOwner ? { requesterIsOwner: true } : {}),
@@ -3526,6 +3608,22 @@ export function createTurnRunner(
         resolveMigratedFailure(kind, `text interaction failed: ${msg}`, resolve);
       }
       return;
+    }
+
+    if (req.kind === 'permission') {
+      const migratedTurn = sessionStates.get(localSessionId)?.queue[0];
+      const feishuGate = evaluateFeishuGroupPermissionInteraction({
+        channel,
+        userId,
+        requesterIsOwner: migratedTurn?.requesterIsOwner === true,
+        policy: resolveFeishuGroupPolicyForLane(userId, migratedTurn?.botContextId),
+        toolName: req.toolName,
+      });
+      if (feishuGate.block) {
+        log.info(`feishu group non-stalling migrated permission deny tool=${req.toolName}`);
+        resolve({ kind: 'permission', behavior: 'deny', reason: feishuGate.reason });
+        return;
+      }
     }
 
     let spec: InteractiveCardSpec | null = null;
@@ -5945,7 +6043,12 @@ export function createTurnRunner(
       }
     } else {
       try {
-        const fallbackText = finalView;
+        const fallbackText = formatFeishuGroupFinalReplyText({
+          channel,
+          userId,
+          text: finalView,
+          policy: resolveFeishuGroupPolicyForLane(userId, turn.botContextId),
+        });
         if (turn.commitChunkedFinal) {
           await turn.commitChunkedFinal({
             userId,
@@ -6193,6 +6296,25 @@ export function createTurnRunner(
             kind: 'permission',
             behavior: 'deny',
             reason: `[destructiveGuard] ${guard.reason}`,
+          };
+        }
+      }
+
+      if (req.kind === 'permission') {
+        const activeTurnForGate = sessionStates.get(localSessionId)?.queue[0];
+        const feishuGate = evaluateFeishuGroupPermissionInteraction({
+          channel,
+          userId,
+          requesterIsOwner: activeTurnForGate?.requesterIsOwner === true,
+          policy: resolveFeishuGroupPolicyForLane(userId, activeTurnForGate?.botContextId),
+          toolName: req.toolName,
+        });
+        if (feishuGate.block) {
+          log.info(`feishu group non-stalling permission deny tool=${req.toolName}`);
+          return {
+            kind: 'permission',
+            behavior: 'deny',
+            reason: feishuGate.reason,
           };
         }
       }

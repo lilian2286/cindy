@@ -5,12 +5,21 @@ import { defaultLogger, type Logger } from '../logger.js';
 import { FeishuEventBus } from './events.js';
 import type { FeishuRequestGuard } from './restHttp.js';
 
+export type FeishuGroupActivationMode = 'mention' | 'always';
+export type FeishuGuestsResolver = boolean | ((chatId: string, senderOpenId?: string) => boolean);
+export type FeishuGroupActivationResolver =
+  | FeishuGroupActivationMode
+  | ((chatId: string) => FeishuGroupActivationMode);
+export type FeishuSummaryEnabledResolver = boolean | ((chatId: string) => boolean);
+
 export interface FeishuScopeOptions {
   host: IMHost | null;
   log?: Logger;
   secretKeyPrefix?: string;
   ipc?: boolean;
-  guests?: boolean | ((chatId: string) => boolean);
+  guests?: FeishuGuestsResolver;
+  groupActivation?: FeishuGroupActivationResolver;
+  summaryEnabled?: FeishuSummaryEnabledResolver;
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
   requestGuard?: FeishuRequestGuard;
@@ -22,7 +31,12 @@ export interface FeishuScope {
   scheduledTopicUpgrade: boolean;
   readonly secretKeyPrefix: string;
   readonly ipc: boolean;
-  guestsFor(chatId: string): boolean;
+  guestsFor(chatId: string, senderOpenId?: string): boolean;
+  groupActivationFor(chatId: string): FeishuGroupActivationMode;
+  summaryEnabledFor(chatId: string): boolean;
+  setGuestsResolver(guests: FeishuGuestsResolver): void;
+  setGroupActivationResolver(activation: FeishuGroupActivationResolver): void;
+  setSummaryEnabledResolver(summaryEnabled: FeishuSummaryEnabledResolver): void;
   readonly shouldAnnounceLifecycle?: () => boolean;
   readonly redactRestErrors?: boolean;
   readonly requestGuard?: FeishuRequestGuard;
@@ -34,20 +48,49 @@ const als = new AsyncLocalStorage<FeishuScope>();
 let defaultScope: FeishuScope | null = null;
 
 export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
+  let guestsResolver: FeishuGuestsResolver | undefined = options.guests;
+  let activationResolver: FeishuGroupActivationResolver | undefined = options.groupActivation;
+  let summaryResolver: FeishuSummaryEnabledResolver | undefined = options.summaryEnabled;
   return {
     host: options.host,
     scheduledTopicUpgrade: false,
     log: options.log ?? defaultLogger('im:feishu'),
     secretKeyPrefix: options.secretKeyPrefix ?? '',
     ipc: options.ipc !== false,
-    guestsFor: (chatId) => {
-      const guests = options.guests;
-      if (typeof guests !== 'function') return guests === true;
+    guestsFor: (chatId, senderOpenId) => {
+      if (typeof guestsResolver !== 'function') return guestsResolver === true;
       try {
-        return guests(chatId) === true;
+        return guestsResolver(chatId, senderOpenId) === true;
       } catch {
         return false;
       }
+    },
+    groupActivationFor: (chatId) => {
+      if (typeof activationResolver !== 'function') {
+        return activationResolver === 'always' ? 'always' : 'mention';
+      }
+      try {
+        return activationResolver(chatId) === 'always' ? 'always' : 'mention';
+      } catch {
+        return 'mention';
+      }
+    },
+    summaryEnabledFor: (chatId) => {
+      if (typeof summaryResolver !== 'function') return summaryResolver === true;
+      try {
+        return summaryResolver(chatId) === true;
+      } catch {
+        return false;
+      }
+    },
+    setGuestsResolver: (guests) => {
+      guestsResolver = guests;
+    },
+    setGroupActivationResolver: (activation) => {
+      activationResolver = activation;
+    },
+    setSummaryEnabledResolver: (summaryEnabled) => {
+      summaryResolver = summaryEnabled;
     },
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
     redactRestErrors: options.redactRestErrors,

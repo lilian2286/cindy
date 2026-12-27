@@ -2,6 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  DEFAULT_FEISHU_GROUP_BOT_POLICY,
+  isFeishuGroupGuestPermission,
+  isFeishuGroupWhoCanAsk,
+  normalizeFeishuGroupBotPolicy,
+  normalizeFeishuTrustedMemberIds,
+  type BotImFeishuAppMode,
+  type BotImGroupActivationMode,
+  type FeishuGroupBotPolicy,
+  type FeishuGroupBotPolicyPatch,
+  type FeishuGroupGuestPermission,
+  type FeishuGroupWhoCanAsk,
+} from '../../../shared/botImConnection.js';
+import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
@@ -25,6 +38,7 @@ const log = createLogger('im/chat-settings');
 const VERSION = 1;
 const BOT_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_NAME_LENGTH = 200;
+const MAX_SYSTEM_PROMPT_LENGTH = 4000;
 export const MAX_IM_CHAT_SETTINGS = 500;
 
 export interface StoredImChatSettings {
@@ -36,11 +50,19 @@ export interface StoredImChatSettings {
   membersPaused: boolean;
   memberLimit: ImChatMemberLimit | null;
   receiveTopicVideos?: true;
+  whoCanAsk?: FeishuGroupWhoCanAsk;
+  trustedMemberIds?: string[];
+  guestPermission?: FeishuGroupGuestPermission;
+  allowGuestMemory?: boolean;
+  groupActivation?: BotImGroupActivationMode;
+  systemPrompt?: string | null;
+  summaryEnabled?: boolean;
 }
 
 interface StoredBot {
   groups: Record<string, StoredImChatSettings>;
   seeded?: true;
+  appMode?: BotImFeishuAppMode;
 }
 
 interface StoredDocument {
@@ -56,6 +78,13 @@ export interface ImChatSettingsUpdate {
   membersPaused?: boolean;
   memberLimit?: ImChatMemberLimit | null;
   receiveTopicVideos?: boolean;
+  whoCanAsk?: FeishuGroupWhoCanAsk | null;
+  trustedMemberIds?: string[] | null;
+  guestPermission?: FeishuGroupGuestPermission | null;
+  allowGuestMemory?: boolean | null;
+  groupActivation?: BotImGroupActivationMode | null;
+  systemPrompt?: string | null;
+  summaryEnabled?: boolean | null;
 }
 
 function fileName(channel: ImChatSettingsChannel): string {
@@ -75,12 +104,39 @@ function emptyDocument(): StoredDocument {
 }
 
 function hasContent(entry: StoredImChatSettings): boolean {
-  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null || entry.receiveTopicVideos);
+  return Boolean(
+    entry.projectDir ||
+    entry.route ||
+    entry.permissionMode ||
+    entry.members !== null ||
+    entry.membersPaused ||
+    entry.memberLimit !== null ||
+    entry.receiveTopicVideos ||
+    entry.whoCanAsk !== undefined ||
+    (entry.trustedMemberIds && entry.trustedMemberIds.length > 0) ||
+    entry.guestPermission !== undefined ||
+    entry.allowGuestMemory !== undefined ||
+    entry.groupActivation !== undefined ||
+    entry.systemPrompt ||
+    entry.summaryEnabled !== undefined,
+  );
+}
+
+function normalizeSystemPrompt(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().slice(0, MAX_SYSTEM_PROMPT_LENGTH);
+  return trimmed ? trimmed : null;
 }
 
 function normalizeEntry(raw: unknown): StoredImChatSettings | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
+  const trustedMemberIds = r.trustedMemberIds !== undefined
+    ? normalizeFeishuTrustedMemberIds(r.trustedMemberIds)
+    : undefined;
+  const systemPrompt = normalizeSystemPrompt(r.systemPrompt);
   const entry: StoredImChatSettings = {
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, MAX_NAME_LENGTH) : null,
     projectDir: typeof r.projectDir === 'string' && path.isAbsolute(r.projectDir)
@@ -88,6 +144,13 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
+    ...(isFeishuGroupWhoCanAsk(r.whoCanAsk) ? { whoCanAsk: r.whoCanAsk } : {}),
+    ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
+    ...(isFeishuGroupGuestPermission(r.guestPermission) ? { guestPermission: r.guestPermission } : {}),
+    ...(typeof r.allowGuestMemory === 'boolean' ? { allowGuestMemory: r.allowGuestMemory } : {}),
+    ...(r.groupActivation === 'always' || r.groupActivation === 'mention' ? { groupActivation: r.groupActivation } : {}),
+    ...(systemPrompt ? { systemPrompt } : {}),
+    ...(typeof r.summaryEnabled === 'boolean' ? { summaryEnabled: r.summaryEnabled } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
     membersPaused: r.membersPaused === true && r.members !== false,
     memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
@@ -112,8 +175,15 @@ function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): Stored
       }
     }
     const seeded = (bot as Record<string, unknown>).seeded === true;
-    if (Object.keys(normalized).length > 0 || seeded) {
-      doc.bots[botId] = { groups: normalized, ...(seeded ? { seeded: true as const } : {}) };
+    const rawAppMode = (bot as Record<string, unknown>).appMode;
+    const appMode: BotImFeishuAppMode | undefined =
+      rawAppMode === 'personal-agent' || rawAppMode === 'enterprise-self-built' ? rawAppMode : undefined;
+    if (Object.keys(normalized).length > 0 || seeded || appMode) {
+      doc.bots[botId] = {
+        groups: normalized,
+        ...(seeded ? { seeded: true as const } : {}),
+        ...(appMode ? { appMode } : {}),
+      };
     }
   }
   return doc;
@@ -159,7 +229,11 @@ function readDocument(channel: ImChatSettingsChannel, rootPath?: string): Stored
 }
 
 function copyEntry(entry: StoredImChatSettings): StoredImChatSettings {
-  return { ...entry, route: entry.route ? { ...entry.route } : null };
+  return {
+    ...entry,
+    route: entry.route ? { ...entry.route } : null,
+    ...(entry.trustedMemberIds ? { trustedMemberIds: [...entry.trustedMemberIds] } : {}),
+  };
 }
 
 export function readImChatSettings(
@@ -221,6 +295,39 @@ export function writeImChatSettings(
   const previous = groups[chatId] ?? null;
   if (!previous && Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
   const members = update.members === undefined ? previous?.members ?? null : update.members;
+  const whoCanAsk = update.whoCanAsk === undefined
+    ? previous?.whoCanAsk
+    : update.whoCanAsk === null
+      ? undefined
+      : update.whoCanAsk;
+  const trustedMemberIds = update.trustedMemberIds === undefined
+    ? previous?.trustedMemberIds
+    : update.trustedMemberIds === null
+      ? undefined
+      : normalizeFeishuTrustedMemberIds(update.trustedMemberIds);
+  const guestPermission = update.guestPermission === undefined
+    ? previous?.guestPermission
+    : update.guestPermission === null
+      ? undefined
+      : update.guestPermission;
+  const allowGuestMemory = update.allowGuestMemory === undefined
+    ? previous?.allowGuestMemory
+    : update.allowGuestMemory === null
+      ? undefined
+      : update.allowGuestMemory;
+  const groupActivation = update.groupActivation === undefined
+    ? previous?.groupActivation
+    : update.groupActivation === null
+      ? undefined
+      : update.groupActivation;
+  const systemPrompt = update.systemPrompt === undefined
+    ? previous?.systemPrompt
+    : normalizeSystemPrompt(update.systemPrompt) ?? undefined;
+  const summaryEnabled = update.summaryEnabled === undefined
+    ? previous?.summaryEnabled
+    : update.summaryEnabled === null
+      ? undefined
+      : update.summaryEnabled;
   const next: StoredImChatSettings = {
     name: (name?.trim() || previous?.name || null)?.slice(0, MAX_NAME_LENGTH) ?? null,
     projectDir: update.projectDir === undefined
@@ -230,6 +337,13 @@ export function writeImChatSettings(
     permissionMode: update.permissionMode === undefined ? previous?.permissionMode ?? null : update.permissionMode,
     members,
     ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
+    ...(whoCanAsk ? { whoCanAsk } : {}),
+    ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
+    ...(guestPermission ? { guestPermission } : {}),
+    ...(allowGuestMemory !== undefined ? { allowGuestMemory } : {}),
+    ...(groupActivation ? { groupActivation } : {}),
+    ...(systemPrompt ? { systemPrompt } : {}),
+    ...(summaryEnabled !== undefined ? { summaryEnabled } : {}),
     membersPaused: update.members !== undefined
       ? false
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
@@ -240,8 +354,12 @@ export function writeImChatSettings(
   if (keep) nextGroups[chatId] = next;
   else delete nextGroups[chatId];
   const bots = { ...doc.bots };
-  if (Object.keys(nextGroups).length > 0 || bot?.seeded) {
-    bots[botId] = { groups: nextGroups, ...(bot?.seeded ? { seeded: true as const } : {}) };
+  if (Object.keys(nextGroups).length > 0 || bot?.seeded || bot?.appMode) {
+    bots[botId] = {
+      groups: nextGroups,
+      ...(bot?.seeded ? { seeded: true as const } : {}),
+      ...(bot?.appMode ? { appMode: bot.appMode } : {}),
+    };
   } else delete bots[botId];
   assertWriter?.();
   writeDocument(channel, { version: VERSION, bots }, rootPath);
@@ -274,7 +392,132 @@ export function seedImChatMembers(
       memberLimit: previous?.memberLimit ?? null,
     };
   }
-  writeDocument(channel, { version: VERSION, bots: { ...doc.bots, [botId]: { groups, seeded: true } } }, rootPath);
+  writeDocument(
+    channel,
+    {
+      version: VERSION,
+      bots: {
+        ...doc.bots,
+        [botId]: {
+          groups,
+          seeded: true,
+          ...(bot?.appMode ? { appMode: bot.appMode } : {}),
+        },
+      },
+    },
+    rootPath,
+  );
+}
+
+export function feishuConnectionSettingsKey(connectionId: string): string {
+  return `conn-${connectionId}`;
+}
+
+function policyFromStored(
+  stored: StoredImChatSettings | null,
+  fallback: Partial<FeishuGroupBotPolicy> = {},
+): FeishuGroupBotPolicy {
+  if (!stored) return normalizeFeishuGroupBotPolicy({}, fallback);
+  return normalizeFeishuGroupBotPolicy(
+    {
+      whoCanAsk: stored.whoCanAsk,
+      trustedMemberIds: stored.trustedMemberIds,
+      guestPermission: stored.guestPermission,
+      allowGuestMemory: stored.allowGuestMemory,
+      groupActivation: stored.groupActivation,
+      systemPrompt: stored.systemPrompt,
+      projectDir: stored.projectDir,
+      summaryEnabled: stored.summaryEnabled,
+    },
+    fallback,
+  );
+}
+
+export function readFeishuGroupBotPolicy(
+  botKey: string,
+  chatId: string,
+  fallback: Partial<FeishuGroupBotPolicy> = {},
+  rootPath?: string,
+): FeishuGroupBotPolicy {
+  const stored = readImChatSettings('feishu', botKey, chatId, rootPath);
+  return policyFromStored(stored, fallback);
+}
+
+export function listFeishuGroupBotPolicies(
+  botKey: string,
+  rootPath?: string,
+): Record<string, FeishuGroupBotPolicy> {
+  const entries = listImChatSettings('feishu', botKey, rootPath);
+  const out: Record<string, FeishuGroupBotPolicy> = {};
+  for (const { chatId, settings } of entries) {
+    if (!isImChatId('feishu', chatId)) continue;
+    out[chatId] = policyFromStored(settings);
+  }
+  return out;
+}
+
+export function writeFeishuGroupBotPolicy(
+  botKey: string,
+  chatId: string,
+  patch: FeishuGroupBotPolicyPatch,
+  name: string | null = null,
+  rootPath?: string,
+  assertWriter?: () => void,
+): FeishuGroupBotPolicy {
+  const previous = readImChatSettings('feishu', botKey, chatId, rootPath);
+  const merged = normalizeFeishuGroupBotPolicy(
+    { ...policyFromStored(previous), ...patch },
+    DEFAULT_FEISHU_GROUP_BOT_POLICY,
+  );
+  const update: ImChatSettingsUpdate = {
+    whoCanAsk: merged.whoCanAsk,
+    trustedMemberIds: merged.trustedMemberIds,
+    guestPermission: merged.guestPermission,
+    allowGuestMemory: merged.allowGuestMemory,
+    groupActivation: merged.groupActivation,
+    systemPrompt: merged.systemPrompt ?? null,
+    ...(patch.projectDir !== undefined ? { projectDir: merged.projectDir ?? null } : {}),
+    summaryEnabled: merged.summaryEnabled ?? false,
+  };
+  const saved = writeImChatSettings('feishu', botKey, chatId, update, name, rootPath, assertWriter);
+  return policyFromStored(saved);
+}
+
+export function readFeishuAppMode(
+  botKey: string,
+  rootPath?: string,
+): BotImFeishuAppMode | undefined {
+  if (!BOT_ID_RE.test(botKey)) return undefined;
+  return readDocument('feishu', rootPath).bots[botKey]?.appMode;
+}
+
+export function writeFeishuAppMode(
+  botKey: string,
+  mode: BotImFeishuAppMode | null,
+  rootPath?: string,
+  assertWriter?: () => void,
+): void {
+  if (!BOT_ID_RE.test(botKey)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+  const doc = readDocumentStrict('feishu', rootPath);
+  const bot = doc.bots[botKey];
+  const groups = bot?.groups ?? {};
+  const bots = { ...doc.bots };
+  if (mode) {
+    bots[botKey] = {
+      groups,
+      ...(bot?.seeded ? { seeded: true as const } : {}),
+      appMode: mode,
+    };
+  } else if (Object.keys(groups).length > 0 || bot?.seeded) {
+    bots[botKey] = {
+      groups,
+      ...(bot?.seeded ? { seeded: true as const } : {}),
+    };
+  } else {
+    delete bots[botKey];
+  }
+  assertWriter?.();
+  writeDocument('feishu', { version: VERSION, bots }, rootPath);
 }
 
 export const __testing = {

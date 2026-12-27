@@ -6,10 +6,106 @@ export const BOT_IM_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'disc
 export type BotImChannel = (typeof BOT_IM_CHANNELS)[number];
 
 export function isBotImGroupChatId(value: unknown): value is string {
-  return typeof value === 'string' && /^(?:-?\d{1,32}|(?:iMessage|any);\+;[^\r\n]{1,480})$/.test(value);
+  return typeof value === 'string' && /^(?:-?\d{1,32}|oc_[A-Za-z0-9_-]{1,128}|(?:iMessage|any);\+;[^\r\n]{1,480})$/.test(value);
 }
 
 export type BotImFeishuService = 'feishu' | 'lark';
+export type BotImFeishuAppMode = 'personal-agent' | 'enterprise-self-built';
+export type FeishuGroupWhoCanAsk = 'all' | 'trusted';
+export type FeishuGroupGuestPermission = 'chat' | 'read-only-project' | 'auto' | 'same-as-owner';
+
+export interface FeishuGroupBotPolicy {
+  whoCanAsk: FeishuGroupWhoCanAsk;
+  trustedMemberIds: string[];
+  guestPermission: FeishuGroupGuestPermission;
+  allowGuestMemory: boolean;
+  groupActivation: BotImGroupActivationMode;
+  systemPrompt?: string | null;
+  projectDir?: string | null;
+  summaryEnabled?: boolean;
+}
+
+export type FeishuGroupBotPolicyPatch = Partial<FeishuGroupBotPolicy>;
+
+export const DEFAULT_FEISHU_GROUP_BOT_POLICY: FeishuGroupBotPolicy = {
+  whoCanAsk: 'all',
+  trustedMemberIds: [],
+  guestPermission: 'read-only-project',
+  allowGuestMemory: false,
+  groupActivation: 'mention',
+  systemPrompt: null,
+  projectDir: null,
+  summaryEnabled: false,
+};
+
+export function normalizeFeishuTrustedMemberIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 128 || /[\s\u0000-\u001f\u007f]/u.test(trimmed)) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+export function isFeishuGroupWhoCanAsk(value: unknown): value is FeishuGroupWhoCanAsk {
+  return value === 'all' || value === 'trusted';
+}
+
+export function isFeishuGroupGuestPermission(value: unknown): value is FeishuGroupGuestPermission {
+  return value === 'chat' || value === 'read-only-project' || value === 'auto' || value === 'same-as-owner';
+}
+
+export function normalizeFeishuGroupBotPolicy(
+  raw: unknown,
+  fallback: Partial<FeishuGroupBotPolicy> = {},
+): FeishuGroupBotPolicy {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const whoCanAsk = isFeishuGroupWhoCanAsk(r.whoCanAsk)
+    ? r.whoCanAsk
+    : fallback.whoCanAsk ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.whoCanAsk;
+  const trustedMemberIds = r.trustedMemberIds !== undefined
+    ? normalizeFeishuTrustedMemberIds(r.trustedMemberIds)
+    : fallback.trustedMemberIds ? [...fallback.trustedMemberIds] : [];
+  const guestPermission = isFeishuGroupGuestPermission(r.guestPermission)
+    ? r.guestPermission
+    : fallback.guestPermission ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.guestPermission;
+  const allowGuestMemory = typeof r.allowGuestMemory === 'boolean'
+    ? r.allowGuestMemory
+    : fallback.allowGuestMemory ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.allowGuestMemory;
+  const groupActivation = r.groupActivation === 'always' || r.groupActivation === 'mention'
+    ? r.groupActivation
+    : fallback.groupActivation ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.groupActivation;
+  const systemPrompt = typeof r.systemPrompt === 'string'
+    ? r.systemPrompt.trim().slice(0, 4000) || null
+    : r.systemPrompt === null
+      ? null
+      : fallback.systemPrompt ?? null;
+  const projectDir = typeof r.projectDir === 'string'
+    ? r.projectDir.trim().slice(0, 1024) || null
+    : r.projectDir === null
+      ? null
+      : fallback.projectDir ?? null;
+  const summaryEnabled = typeof r.summaryEnabled === 'boolean'
+    ? r.summaryEnabled
+    : fallback.summaryEnabled ?? false;
+  return {
+    whoCanAsk,
+    trustedMemberIds,
+    guestPermission,
+    allowGuestMemory,
+    groupActivation,
+    systemPrompt,
+    projectDir,
+    summaryEnabled,
+  };
+}
 
 export const PERSONAL_REPLY_TARGET_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord'] as const;
 export type PersonalReplyTargetChannel = (typeof PERSONAL_REPLY_TARGET_CHANNELS)[number];
@@ -73,8 +169,10 @@ export interface BotImConnectionRecord {
   channel: BotImChannel;
   createdAt: number;
   service?: BotImFeishuService;
+  feishuAppMode?: BotImFeishuAppMode;
   botContextId: string | null;
   groupActivation?: Record<string, 'always'>;
+  feishuGroupPolicies?: Record<string, FeishuGroupBotPolicy>;
   iMessageGroupRoutes?: Record<string, { botId: string; revision: string; authorization: string; replyMode: 'always' | 'mention' }>;
   discordChannelAccess?: BotImDiscordChannelAccess;
   feishuReply?: FeishuReplySettings;
@@ -88,6 +186,8 @@ export interface BotImConnectionGroup {
   chatId: string;
   chatName: string | null;
   activation: BotImGroupActivationMode;
+  avatarUrl?: string | null;
+  policy?: FeishuGroupBotPolicy;
 }
 
 export interface BotImDiscordChannelEntry {
@@ -228,6 +328,7 @@ export type BotImConnectionAddInput =
       appId: string;
       appSecret: string;
       service: BotImFeishuService;
+      feishuAppMode?: BotImFeishuAppMode;
     }
   | { botId: string; channel: 'wecom'; wecomBotId: string; secret: string }
   | { botId: string; channel: 'dingtalk'; appKey: string; appSecret: string }

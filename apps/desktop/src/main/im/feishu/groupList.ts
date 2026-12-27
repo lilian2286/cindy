@@ -9,8 +9,8 @@ const GROUP_LIST_PAGE_SIZE = 100;
 
 type GroupListPorts = Pick<FeishuIM, 'callApi'>;
 
-let cache: { botAppId: string; at: number; groups: ImChatEntry[] } | null = null;
-let inflight: { botAppId: string; promise: Promise<ImChatEntry[]> } | null = null;
+const cache = new Map<string, { at: number; groups: ImChatEntry[] }>();
+const inflight = new Map<string, Promise<ImChatEntry[]>>();
 
 async function fetchBotGroups(im: GroupListPorts): Promise<ImChatEntry[]> {
   const groups: ImChatEntry[] = [];
@@ -41,29 +41,31 @@ async function fetchBotGroups(im: GroupListPorts): Promise<ImChatEntry[]> {
 }
 
 export async function feishuBotGroups(im: GroupListPorts, botAppId: string, refresh = false): Promise<ImChatEntry[]> {
-  if (!refresh && cache && cache.botAppId === botAppId && Date.now() - cache.at < GROUP_LIST_CACHE_MS) {
-    return cache.groups;
+  const cached = cache.get(botAppId);
+  if (!refresh && cached && Date.now() - cached.at < GROUP_LIST_CACHE_MS) {
+    return cached.groups;
   }
-  if (inflight && inflight.botAppId === botAppId) return inflight.promise;
+  const active = inflight.get(botAppId);
+  if (active) return active;
   const promise = fetchBotGroups(im).then((groups) => {
-    cache = { botAppId, at: Date.now(), groups };
+    cache.set(botAppId, { at: Date.now(), groups });
     return groups;
   });
-  inflight = { botAppId, promise };
+  inflight.set(botAppId, promise);
   try {
     return await promise;
   } finally {
-    if (inflight?.promise === promise) inflight = null;
+    if (inflight.get(botAppId) === promise) inflight.delete(botAppId);
   }
 }
 
 export function cachedFeishuGroupAvatar(botAppId: string, chatId: string): string | null {
-  return cache?.botAppId === botAppId ? cache.groups.find((group) => group.chatId === chatId)?.avatarUrl ?? null : null;
+  return cache.get(botAppId)?.groups.find((group) => group.chatId === chatId)?.avatarUrl ?? null;
 }
 
 export const __testing = {
   resetCache(): void {
-    cache = null;
-    inflight = null;
+    cache.clear();
+    inflight.clear();
   },
 };

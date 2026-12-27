@@ -14,6 +14,7 @@ import {
 } from './outbound.js';
 import { decodeLaneUserId } from './codec.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import { buildSummaryReplyCardV2, extractFeishuReplySummary } from './replySummary.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -99,9 +100,10 @@ function buildFinalCardsAttempt(
   process: StreamingProcessRecord | undefined,
   effectiveFooter: string | undefined,
   expandedPlan: StreamingPlanSnapshot | undefined,
+  summary?: string,
 ): { cards: unknown[]; overflowed: boolean } {
-  const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
-    buildReplyCardV2({
+  const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown => {
+    const spec = {
       text: part.text,
       imageMap,
       appendImageKeys: part.extras,
@@ -109,7 +111,9 @@ function buildFinalCardsAttempt(
       ...(first && !process && expandedPlan ? { plan: expandedPlan } : {}),
       ...(partNote ? { partNote } : {}),
       ...(cardFooter ? { footerNote: cardFooter } : {}),
-    });
+    };
+    return first && summary ? buildSummaryReplyCardV2({ ...spec, summary }) : buildReplyCardV2(spec);
+  };
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
   if (fitsOneCard(whole, text)) return { cards: [whole], overflowed: false };
 
@@ -177,8 +181,11 @@ function buildFinalCards(
   process: StreamingProcessRecord | undefined,
   footerNote?: string,
   expandedPlan?: StreamingPlanSnapshot,
+  summaryEnabled?: boolean,
 ): unknown[] {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  const extracted = summaryEnabled && text.trim().length > 0 ? extractFeishuReplySummary(text) : null;
+  const summary = extracted?.isLong && extracted.summary ? extracted.summary : undefined;
   const primary = buildFinalCardsAttempt(
     text,
     imageMap,
@@ -186,8 +193,20 @@ function buildFinalCards(
     process,
     effectiveFooter,
     expandedPlan,
+    summary,
   );
   if (!primary.overflowed) return primary.cards;
+  if (summary) {
+    const withoutSummary = buildFinalCardsAttempt(
+      text,
+      imageMap,
+      extraImageKeys,
+      process,
+      effectiveFooter,
+      expandedPlan,
+    );
+    if (!withoutSummary.overflowed) return withoutSummary.cards;
+  }
   if (process?.plan && process.lines.length > 0) {
     const withoutPlan = buildFinalCardsAttempt(
       text,
@@ -230,6 +249,7 @@ export interface FeishuStreamingDeps {
   footerNote?: string;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
   resultOnly?: boolean;
+  summaryEnabled?: boolean;
 }
 
 export interface FeishuTurnCarrier {
@@ -481,6 +501,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         this.process,
         deps.footerNote,
         this.finalPlan,
+        deps.summaryEnabled,
       );
     } else if (cardTextTrimmed.length > 0 || hasStructuredPlan) {
       cards = buildFinalCards(
@@ -490,6 +511,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         this.process,
         deps.footerNote,
         this.finalPlan,
+        deps.summaryEnabled,
       );
     } else {
       cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
@@ -552,8 +574,10 @@ function personalDeps(
   };
   const stay = { ...opts, advanceRound: false };
   const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
+  const groupLane = decodeLaneUserId(openId);
   return {
     resultOnly,
+    summaryEnabled: groupLane ? scope.summaryEnabledFor(groupLane.chatId) : false,
     isCurrent,
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),

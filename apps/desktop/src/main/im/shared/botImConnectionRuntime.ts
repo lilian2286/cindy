@@ -14,8 +14,17 @@ import { clearDirectDeliveries, directDeliveryDirectory } from '../imessage/dire
 import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
 import {
-  BOT_IM_CONNECTION_CHANGED_EVENT, PERSONAL_FEISHU_CONNECTION_ID, PLUGIN_IM_GROUP_TOOLS_SUPPORTED, isBotImGroupChatId,
-  type BotImConnectionLanesPayload, type BotImConnectionListPayload, type BotImConnectionRecord,
+  BOT_IM_CONNECTION_CHANGED_EVENT,
+  PERSONAL_FEISHU_CONNECTION_ID,
+  PLUGIN_IM_GROUP_TOOLS_SUPPORTED,
+  isBotImGroupChatId,
+  isFeishuGroupGuestPermission,
+  isFeishuGroupWhoCanAsk,
+  normalizeFeishuTrustedMemberIds,
+  type BotImConnectionLanesPayload,
+  type BotImConnectionListPayload,
+  type BotImConnectionRecord,
+  type FeishuGroupBotPolicyPatch,
 } from '../../../shared/botImConnection';
 import { isBotImConnectionId, listBotImConnectionsForBot, readBotImConnection, secretKeyPrefixFor, updateBotImConnectionRecord } from './botImConnectionStore';
 import { createTeammateImRuntime, IDENTITY_SECRET_KEY, type BotImConnectionRuntimeDeps as TeammateImRuntimeDeps } from './botImConnectionRuntimeCore';
@@ -149,7 +158,16 @@ export function registerBotImConnectionIpc(): void {
       if (!pluginConnections) throwIpcError('UNSUPPORTED_CAPABILITY', 'IM_PLUGIN_BINDING_UNAVAILABLE');
       return pluginConnections.bind(payload).then(() => buildBotImConnectionListPayload());
     }
-    return addBotImConnection(parseBotImConnectionAddInput(payload));
+    const parsed = parseBotImConnectionAddInput(payload);
+    if (parsed.channel === 'feishu') {
+      const rawMode = (payload as { feishuAppMode?: unknown } | null)?.feishuAppMode;
+      const feishuAppMode =
+        rawMode === 'personal-agent' || rawMode === 'enterprise-self-built'
+          ? rawMode
+          : 'enterprise-self-built';
+      return addBotImConnection({ ...parsed, feishuAppMode });
+    }
+    return addBotImConnection(parsed);
   });
   ipcMain.handle('botImConnection:get-imessage-config', (e, payload) => {
     assertTrustedAppRendererEvent(e);
@@ -198,13 +216,47 @@ export function registerBotImConnectionIpc(): void {
   });
   ipcMain.handle('botImConnection:set-group-activation', (e, payload) => {
     assertTrustedAppRendererEvent(e);
-    const p = (payload ?? {}) as { id?: unknown; chatId?: unknown; mode?: unknown };
+    const p = (payload ?? {}) as {
+      id?: unknown;
+      chatId?: unknown;
+      mode?: unknown;
+      policy?: unknown;
+      chatName?: unknown;
+    };
     if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
     if (!isBotImGroupChatId(p.chatId)) {
       throwIpcError('INVALID_PARAMS', 'chatId is invalid');
     }
     const mode = p.mode === 'always' ? 'always' : 'mention';
-    return setBotImConnectionGroupMode(p.id, p.chatId, mode);
+    let policy: FeishuGroupBotPolicyPatch | undefined;
+    if (p.policy && typeof p.policy === 'object' && !Array.isArray(p.policy)) {
+      const raw = p.policy as Record<string, unknown>;
+      const next: FeishuGroupBotPolicyPatch = {};
+      if (isFeishuGroupWhoCanAsk(raw.whoCanAsk)) next.whoCanAsk = raw.whoCanAsk;
+      if (raw.trustedMemberIds !== undefined) {
+        next.trustedMemberIds = normalizeFeishuTrustedMemberIds(raw.trustedMemberIds);
+      }
+      if (isFeishuGroupGuestPermission(raw.guestPermission)) next.guestPermission = raw.guestPermission;
+      if (typeof raw.allowGuestMemory === 'boolean') next.allowGuestMemory = raw.allowGuestMemory;
+      if (raw.groupActivation === 'always' || raw.groupActivation === 'mention') {
+        next.groupActivation = raw.groupActivation;
+      }
+      if (raw.systemPrompt === null || typeof raw.systemPrompt === 'string') {
+        next.systemPrompt = raw.systemPrompt;
+      }
+      if (raw.projectDir === null || typeof raw.projectDir === 'string') {
+        next.projectDir = raw.projectDir;
+      }
+      if (typeof raw.summaryEnabled === 'boolean') next.summaryEnabled = raw.summaryEnabled;
+      policy = next;
+    }
+    const chatName = typeof p.chatName === 'string' ? p.chatName : p.chatName === null ? null : undefined;
+    return setBotImConnectionGroupMode(
+      p.id,
+      p.chatId,
+      mode,
+      policy !== undefined || chatName !== undefined ? { ...(policy ? { policy } : {}), ...(chatName !== undefined ? { chatName } : {}) } : undefined,
+    );
   });
   ipcMain.handle('botImConnection:list-lanes', (e, payload) => {
     assertTrustedAppRendererEvent(e);

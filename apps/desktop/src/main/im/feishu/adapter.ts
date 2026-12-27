@@ -5,6 +5,7 @@ import { createLogger } from '../../logger';
 import type { FeishuIM } from '@cindy/im';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { claimLegacyImPath, ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { describeCompanionForAmbientJudge, getAmbientReplyJudge } from '../shared/ambientReplyJudgeRuntime';
 import { feishuText, ui } from './uiText';
 import { feishuWorkingDirectory } from './workingDirectory';
 import { buildFeishuAdapterCore, type FeishuAdapterOptions, type FeishuAdapterPorts } from './adapterCore';
@@ -27,6 +28,10 @@ export const desktopFeishuAdapterPorts: FeishuAdapterPorts = {
   log: createLogger('im:feishu-adapter'),
   reportDeliveryFailure: (sessionId, text) => persistChannelDeliveryFailure(sessionId, text),
   contextFailureDetail: error => error,
+  get ambientJudge() {
+    return getAmbientReplyJudge();
+  },
+  describeCompanion: (botId) => describeCompanionForAmbientJudge(botId)(),
 };
 
 export function buildFeishuAdapter(feishuIm: FeishuIM, config: ImOrchestratorConfig, options: FeishuAdapterOptions = {}): ImChannelAdapter {

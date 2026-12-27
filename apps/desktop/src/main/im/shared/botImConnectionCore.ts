@@ -57,9 +57,18 @@ export function connectionIdentityOf(transport: BotImTransportInstance | undefin
 export function connectionViewOf(
   record: BotImConnectionRecord,
   transport: BotImTransportInstance | undefined,
+  extra?: Pick<BotImConnectionView, 'feishuAppMode' | 'feishuGroupPolicies'>,
 ): BotImConnectionView {
-  return { ...record, status: connectionStatusOf(transport), identity: connectionIdentityOf(transport),
-    ...(transport?.kind === 'imessage' ? { health: transport.im.health() } : {}) };
+  return {
+    ...record,
+    ...(extra?.feishuAppMode ? { feishuAppMode: extra.feishuAppMode } : {}),
+    ...(extra?.feishuGroupPolicies && Object.keys(extra.feishuGroupPolicies).length > 0
+      ? { feishuGroupPolicies: extra.feishuGroupPolicies }
+      : {}),
+    status: connectionStatusOf(transport),
+    identity: connectionIdentityOf(transport),
+    ...(transport?.kind === 'imessage' ? { health: transport.im.health() } : {}),
+  };
 }
 
 export function discordChannelsViewOf(

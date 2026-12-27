@@ -937,12 +937,15 @@ async function processClaimedMessage(
   let commitTopic: (() => boolean) | undefined;
   let abandonTopic: (() => void) | undefined;
   if (isGroup) {
-    if (!mentionedBot) return;
-    if (!ownerGuard.firstAllowed()) {
+    const activation = getScope().groupActivationFor(chatId);
+    if (!mentionedBot && activation !== 'always') return;
+    const guestAllowed = getScope().guestsFor(chatId, senderOpenId);
+    if (!ownerGuard.firstAllowed() && !guestAllowed) {
       log.info('[feishu/wsClient] drop group mention: no owner bound yet');
       return;
     }
-    if (!ownerGuard.check(senderOpenId) && !getScope().guestsFor(chatId)) {
+    if (!ownerGuard.check(senderOpenId) && !guestAllowed) {
+      if (!mentionedBot) return;
       const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
       if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
         S().strangerNoticeAt.set(senderOpenId, Date.now());
@@ -1041,7 +1044,7 @@ async function processClaimedMessage(
     unsupported = [...unsupported, { type: 'interactive', label: '卡片消息' }];
   }
 
-  if (!text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && parsed.text.trim())) {
+  if (!text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && mentionedBot && parsed.text.trim())) {
     abandonUnpairedFlat?.();
     abandonTopic?.();
     return;
@@ -1084,7 +1087,8 @@ async function processClaimedMessage(
 
   feishuEvents.emit('message', {
     channelName: 'feishu',
-    invoked: isGroup,
+    invoked: isGroup ? mentionedBot : false,
+    ...(isGroup && !mentionedBot ? { ambient: true as const } : {}),
     senderId: laneUserId ?? senderOpenId,
     ...(!isGroup && data.message?.thread_id && data.message?.root_id
       ? { scopeKey: ['feishu-topic', data.message.root_id, data.message.thread_id, chatId].join(':'),

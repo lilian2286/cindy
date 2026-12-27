@@ -16945,6 +16945,30 @@
         "mode": {
           "mention": "@ のみ",
           "always": "常時"
+        },
+        "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
+        "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
+        "feishuPolicy": {
+          "configure": "Group settings",
+          "whoCanAskLabel": "Who can ask",
+          "whoCanAsk": {
+            "all": "All members",
+            "trusted": "Trusted members only"
+          },
+          "trustedIdsLabel": "Trusted member open_ids",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy (comma-separated)",
+          "guestPermissionLabel": "Guest permission tier",
+          "guestPermission": {
+            "chat": "Chat only (no tools)",
+            "readOnlyProject": "Read-only project",
+            "auto": "Auto (confirm sensitive)",
+            "sameAsOwner": "Same as account"
+          },
+          "allowGuestMemoryLabel": "Allow guest memory",
+          "summaryEnabledLabel": "Long reply summary",
+          "systemPromptLabel": "Group instructions",
+          "systemPromptPlaceholder": "Optional instructions applied only in this group",
+          "save": "Save"
         }
       },
       "plugin": {
@@ -17042,7 +17066,11 @@
           "stepCreate": "オープンプラットフォームでカスタムアプリを作成し、ボット機能を追加します。「権限管理」で、個別メッセージの読み取り（im:message.p2p_msg:readonly）とアプリとしてのメッセージ送信（im:message:send_as_bot）が有効か確認します。グループ内の @メンションの受信には im:message.group_at_msg:readonly も必要です。",
           "stepCredentials": "アプリの「認証情報と基本情報」を開き、App ID と App Secret をコピーします。",
           "stepConnect": "下の欄に認証情報を入力し、「{{service}} に接続」をクリックして接続します。オープンプラットフォームの「イベントとコールバック」で長接続によるイベント受信を選び、メッセージ受信イベント（im.message.receive_v1）を追加します。コールバック設定でも長接続による受信を選び、カード操作のコールバック（card.action.trigger）を追加して、カードのボタンを使えるようにします。アプリのバージョンを公開し、審査が必要な場合は承認を待ってから、ボットにメッセージを送り、カードのボタンもクリックして動作を確認します。",
-          "confirm": "{{service}} に接続"
+          "confirm": "{{service}} に接続",
+          "modeLabel": "Connection method",
+          "modeQr": "QR Quick Setup",
+          "modeEnterprise": "Enterprise Self-Built App",
+          "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17137,6 +17165,10 @@
       "remoteEmpty": "{{device}} の「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せてください。",
       "remoteShared": {
         "title": "{{device}} 上のその他のプラットフォーム"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "Enterprise Self-Built App",
+        "personalAgent": "QR Bot"
       }
     },
     "voiceMode": {
@@ -30475,8 +30507,7 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "閉じる",
     "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",

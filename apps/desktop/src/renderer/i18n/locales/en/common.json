@@ -17042,6 +17042,30 @@
         "mode": {
           "mention": "@ only",
           "always": "Always"
+        },
+        "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
+        "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
+        "feishuPolicy": {
+          "configure": "Group settings",
+          "whoCanAskLabel": "Who can ask",
+          "whoCanAsk": {
+            "all": "All members",
+            "trusted": "Trusted members only"
+          },
+          "trustedIdsLabel": "Trusted member open_ids",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy (comma-separated)",
+          "guestPermissionLabel": "Guest permission tier",
+          "guestPermission": {
+            "chat": "Chat only (no tools)",
+            "readOnlyProject": "Read-only project",
+            "auto": "Auto (confirm sensitive)",
+            "sameAsOwner": "Same as account"
+          },
+          "allowGuestMemoryLabel": "Allow guest memory",
+          "summaryEnabledLabel": "Long reply summary",
+          "systemPromptLabel": "Group instructions",
+          "systemPromptPlaceholder": "Optional instructions applied only in this group",
+          "save": "Save"
         }
       },
       "plugin": {
@@ -17140,7 +17164,11 @@
           "stepCreate": "Create a custom app on the Open Platform and add the bot capability. In Permissions, confirm that reading direct messages (im:message.p2p_msg:readonly) and sending messages as the app (im:message:send_as_bot) are enabled. Receiving group @mentions also requires im:message.group_at_msg:readonly.",
           "stepCredentials": "Open Credentials & Basic Info in your app and copy the App ID and App Secret.",
           "stepConnect": "Enter the credentials below and click “Connect {{service}}” to establish a connection. In Events & Callbacks on the Open Platform, select the long connection subscription mode and add the Receive message event (im.message.receive_v1). In Callback Configuration, select long connection mode and add the Card action callback (card.action.trigger) so card buttons work. Publish the app version, wait for approval if required, then send the bot a message and click a card button to verify both work.",
-          "confirm": "Connect {{service}}"
+          "confirm": "Connect {{service}}",
+          "modeLabel": "Connection method",
+          "modeQr": "QR Quick Setup",
+          "modeEnterprise": "Enterprise Self-Built App",
+          "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17244,6 +17272,10 @@
       "remoteEmpty": "Connect platforms in Settings → IM bots on {{device}} and hand them to {{name}}.",
       "remoteShared": {
         "title": "Other platforms on {{device}}"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "Enterprise Self-Built App",
+        "personalAgent": "QR Bot"
       }
     },
     "voiceMode": {
@@ -30682,8 +30714,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",

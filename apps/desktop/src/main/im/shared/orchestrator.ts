@@ -419,6 +419,7 @@ export function createImOrchestrator(
       ? { companion: runtime.companionRoutes?.(options.companionBotId) }
       : {}),
     ...(chatChannel ? { personalGuests: { queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT } } : {}),
+    instanceKey,
   });
   const unregisterVendorOptionsResolver = registerSwitchedSessionVendorOptionsResolver(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),

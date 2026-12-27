@@ -20,6 +20,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
 import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
 import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
@@ -143,6 +144,9 @@ export function BotChannelAddDialog({
   const [token, setToken] = useState('');
   const [ownerUserId, setOwnerUserId] = useState('');
   const [service, setService] = useState<BotImFeishuService>('feishu');
+  const [feishuManual, setFeishuManual] = useState(false);
+  const [feishuAppId, setFeishuAppId] = useState('');
+  const [feishuAppSecret, setFeishuAppSecret] = useState('');
   const [wecomBotId, setWecomBotId] = useState('');
   const [wecomSecret, setWecomSecret] = useState('');
   const [wecomManual, setWecomManual] = useState(false);
@@ -166,7 +170,6 @@ export function BotChannelAddDialog({
   const [source, setSource] = useState<'existing' | 'manual'>('manual');
   const existing = canAddBuiltIn ? (adoptable.find((item) => item.channel === channel) ?? null) : null;
   const useExisting = existing !== null && source === 'existing';
-  const manualFeishu = canAddBuiltIn && channel === 'feishu' && !useExisting;
   const serviceName = t(`bots.channels.platform.${service}`);
 
   const apiRef = useRef(api);
@@ -232,6 +235,17 @@ export function BotChannelAddDialog({
     };
   }, [api, bot.id, bot.name]);
 
+  const feishuQrMode =
+    canAddBuiltIn &&
+    channel === 'feishu' &&
+    !useExisting &&
+    !feishuManual &&
+    Boolean(feishuTransport);
+  const feishuEnterpriseMode =
+    canAddBuiltIn &&
+    channel === 'feishu' &&
+    !useExisting &&
+    !feishuQrMode;
   const wecomQrMode =
     canAddBuiltIn &&
     channel === 'wecom' &&
@@ -266,6 +280,7 @@ export function BotChannelAddDialog({
   useEffect(() => {
     setError(null);
     setSource('manual');
+    setFeishuManual(false);
     setWecomManual(false);
   }, [channel]);
 
@@ -286,7 +301,7 @@ export function BotChannelAddDialog({
         : channel === 'telegram'
           ? filled(token, ownerUserId)
           : channel === 'feishu'
-            ? false
+            ? feishuEnterpriseMode && filled(feishuAppId, feishuAppSecret)
             : channel === 'wecom'
               ? filled(wecomBotId, wecomSecret)
               : channel === 'dingtalk'
@@ -314,8 +329,19 @@ export function BotChannelAddDialog({
         if (!OWNER_USER_ID_PATTERN.test(trimmedOwner)) return t('bots.channels.add.errors.invalidOwner');
         return { botId: bot.id, channel: 'telegram', token: trimmedToken, ownerUserId: trimmedOwner };
       }
-      case 'feishu':
-        return t('bots.channels.add.errors.invalidFeishu');
+      case 'feishu': {
+        const trimmedAppId = feishuAppId.trim();
+        const trimmedAppSecret = feishuAppSecret.trim();
+        if (!trimmedAppId || !trimmedAppSecret) return t('bots.channels.add.errors.invalidFeishu');
+        return {
+          botId: bot.id,
+          channel: 'feishu',
+          appId: trimmedAppId,
+          appSecret: trimmedAppSecret,
+          service,
+          feishuAppMode: 'enterprise-self-built',
+        };
+      }
       case 'wecom': {
         const trimmedBotId = wecomBotId.trim();
         const trimmedSecret = wecomSecret.trim();
@@ -387,7 +413,7 @@ export function BotChannelAddDialog({
     }
   };
 
-  const showSubmit = canAddBuiltIn && !manualFeishu && !wecomQrMode;
+  const showSubmit = canAddBuiltIn && !feishuQrMode && !wecomQrMode;
 
   return (
     <Dialog.Root open onOpenChange={(open) => !busyRef.current && onOpenChange(open)}>
@@ -410,9 +436,11 @@ export function BotChannelAddDialog({
               {t('bots.channels.add.title', { name: bot.name })}
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-13 leading-[1.5] text-[var(--confirm-desc)]">
-              {manualFeishu
+              {feishuQrMode
                 ? t('bots.channels.add.feishu.description', { service: serviceName, name: bot.name })
-                : t('bots.channels.add.description')}
+                : feishuEnterpriseMode
+                  ? t('bots.channels.add.feishu.enterpriseDescription', { service: serviceName, name: bot.name })
+                  : t('bots.channels.add.description')}
             </Dialog.Description>
 
             {canAddBuiltIn ? (
@@ -570,18 +598,80 @@ export function BotChannelAddDialog({
                       </FormField>
                     </>
                   ) : channel === 'feishu' ? (
-                    feishuTransport ? (
-                      <FeishuBotQrConfig
-                        service={service}
-                        setService={setService}
-                        transport={feishuTransport}
-                        onConnected={handleQrConnected}
-                      />
-                    ) : (
-                      <p role="alert" className="text-12 text-[var(--error-fg)]">
-                        {t('bots.channels.add.errors.failed')}
-                      </p>
-                    )
+                    <div className="flex flex-col gap-3">
+                      {feishuTransport ? (
+                        <SegmentedControl
+                          aria-label={t('bots.channels.add.feishu.modeLabel')}
+                          value={feishuManual ? 'enterprise' : 'qr'}
+                          onValueChange={(next) => {
+                            setError(null);
+                            setFeishuManual(next === 'enterprise');
+                          }}
+                          optionClassName="text-12"
+                          options={[
+                            { value: 'qr', label: t('bots.channels.add.feishu.modeQr') },
+                            { value: 'enterprise', label: t('bots.channels.add.feishu.modeEnterprise') },
+                          ]}
+                        />
+                      ) : null}
+                      {feishuQrMode && feishuTransport ? (
+                        <FeishuBotQrConfig
+                          service={service}
+                          setService={setService}
+                          transport={feishuTransport}
+                          onConnected={handleQrConnected}
+                        />
+                      ) : (
+                        <>
+                          <FormField label={t('bots.channels.add.feishu.serviceLabel')}>
+                            {() => (
+                              <SegmentedControl
+                                aria-label={t('bots.channels.add.feishu.serviceLabel')}
+                                value={service}
+                                onValueChange={(next) => setService(next)}
+                                optionClassName="text-12"
+                                options={[
+                                  { value: 'feishu', label: t('bots.channels.platform.feishu') },
+                                  { value: 'lark', label: t('bots.channels.platform.lark') },
+                                ]}
+                              />
+                            )}
+                          </FormField>
+                          <FormField label={t('bots.channels.add.feishu.appIdLabel')}>
+                            {(control) => (
+                              <Input
+                                {...control}
+                                mono
+                                value={feishuAppId}
+                                onChange={setFeishuAppId}
+                                placeholder={t('bots.channels.add.feishu.appIdPlaceholder')}
+                                autoComplete="off"
+                                spellCheck={false}
+                                disabled={busy}
+                              />
+                            )}
+                          </FormField>
+                          <FormField
+                            label={t('bots.channels.add.feishu.appSecretLabel')}
+                            hint={t('bots.channels.add.feishu.credentialsHint')}
+                          >
+                            {(control) => (
+                              <Input
+                                {...control}
+                                secret
+                                mono
+                                value={feishuAppSecret}
+                                onChange={setFeishuAppSecret}
+                                placeholder={t('bots.channels.add.feishu.appSecretPlaceholder')}
+                                autoComplete="off"
+                                spellCheck={false}
+                                disabled={busy}
+                              />
+                            )}
+                          </FormField>
+                        </>
+                      )}
+                    </div>
                   ) : channel === 'wecom' ? (
                     wecomQrMode ? (
                       <WecomBotQrConfig
@@ -732,7 +822,11 @@ export function BotChannelAddDialog({
                   loading={busy}
                   disabled={!canSubmit || busy}
                 >
-                  {busy ? t('bots.channels.add.connecting') : t('bots.channels.add.confirm')}
+                  {busy
+                    ? t('bots.channels.add.connecting')
+                    : feishuEnterpriseMode
+                      ? t('bots.channels.add.feishu.confirm', { service: serviceName })
+                      : t('bots.channels.add.confirm')}
                 </Button>
               ) : null}
             </div>

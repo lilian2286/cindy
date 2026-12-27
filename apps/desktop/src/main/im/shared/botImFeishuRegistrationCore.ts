@@ -66,6 +66,7 @@ export async function beginFeishuRegistration(
           appId: success.clientId,
           appSecret: success.clientSecret,
           service: success.tenantBrand ?? service,
+          feishuAppMode: 'personal-agent',
         },
         {
           ...(success.ownerOpenId ? { ownerUserId: success.ownerOpenId } : {}),
@@ -95,4 +96,47 @@ export function cancelFeishuRegistration(payload: unknown, scope?: FeishuRegistr
   if (!cancelFeishuConnectionRegistration(typeof runId === 'number' ? runId : undefined, scope))
     throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
   return { ok: true };
+}
+
+export interface EnterpriseFeishuAppConnectDeps {
+  readBotStatus(botId: string): Promise<string | null>;
+  activeOwnerKey(): string;
+  isOwnerBoundaryPending(): boolean;
+  addConnection(
+    input: Extract<BotImConnectionAddInput, { channel: 'feishu' }>,
+    options: { shouldProceed: () => boolean },
+  ): Promise<{ connection: { id: string } }>;
+}
+
+export async function connectEnterpriseFeishuApp(
+  deps: EnterpriseFeishuAppConnectDeps,
+  payload: unknown,
+): Promise<{ connection: { id: string } }> {
+  const p = payload as { botId?: unknown; appId?: unknown; appSecret?: unknown; service?: unknown } | null;
+  const botId = typeof p?.botId === 'string' ? p.botId.trim() : '';
+  if (!botId) throwIpcError('INVALID_PARAMS', 'botId is required');
+  const appId = typeof p?.appId === 'string' ? p.appId.trim() : '';
+  if (!appId) throwIpcError('INVALID_PARAMS', 'appId is required');
+  const appSecret = typeof p?.appSecret === 'string' ? p.appSecret.trim() : '';
+  if (!appSecret) throwIpcError('INVALID_PARAMS', 'appSecret is required');
+  const service = p?.service === 'lark' ? 'lark' : 'feishu';
+
+  const ownerKey = deps.activeOwnerKey();
+  const stillOwner = () => !deps.isOwnerBoundaryPending() && deps.activeOwnerKey() === ownerKey;
+  const status = await deps.readBotStatus(botId);
+  if (!stillOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+  if (status === null) throwIpcError('NOT_FOUND', 'BOT_NOT_FOUND');
+  if (status !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE: ' + status);
+
+  return deps.addConnection(
+    {
+      botId,
+      channel: 'feishu',
+      appId,
+      appSecret,
+      service,
+      feishuAppMode: 'enterprise-self-built',
+    },
+    { shouldProceed: stillOwner },
+  );
 }

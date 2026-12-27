@@ -16945,6 +16945,30 @@
         "mode": {
           "mention": "@만",
           "always": "항상"
+        },
+        "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
+        "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
+        "feishuPolicy": {
+          "configure": "Group settings",
+          "whoCanAskLabel": "Who can ask",
+          "whoCanAsk": {
+            "all": "All members",
+            "trusted": "Trusted members only"
+          },
+          "trustedIdsLabel": "Trusted member open_ids",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy (comma-separated)",
+          "guestPermissionLabel": "Guest permission tier",
+          "guestPermission": {
+            "chat": "Chat only (no tools)",
+            "readOnlyProject": "Read-only project",
+            "auto": "Auto (confirm sensitive)",
+            "sameAsOwner": "Same as account"
+          },
+          "allowGuestMemoryLabel": "Allow guest memory",
+          "summaryEnabledLabel": "Long reply summary",
+          "systemPromptLabel": "Group instructions",
+          "systemPromptPlaceholder": "Optional instructions applied only in this group",
+          "save": "Save"
         }
       },
       "plugin": {
@@ -17042,7 +17066,11 @@
           "stepCreate": "오픈 플랫폼에서 사용자 지정 앱을 만들고 봇 기능을 추가하세요. 권한 관리에서 개인 메시지 읽기(im:message.p2p_msg:readonly)와 앱으로 메시지 보내기(im:message:send_as_bot) 권한이 활성화되어 있는지 확인하세요. 그룹의 @멘션을 받으려면 im:message.group_at_msg:readonly도 필요합니다.",
           "stepCredentials": "앱의 “자격 증명 및 기본 정보”를 열어 App ID와 App Secret을 복사하세요.",
           "stepConnect": "아래에 자격 증명을 입력하고 “{{service}} 연결”을 클릭해 연결하세요. 오픈 플랫폼의 이벤트 및 콜백에서 지속 연결로 이벤트를 받는 구독 방식을 선택하고 메시지 수신 이벤트(im.message.receive_v1)를 추가하세요. 콜백 설정에서도 지속 연결 방식을 선택하고 카드 동작 콜백(card.action.trigger)을 추가해 카드 버튼을 사용할 수 있도록 하세요. 앱 버전을 게시하고, 심사가 필요하면 승인을 기다린 뒤 봇에 메시지를 보내고 카드 버튼도 클릭해 동작을 확인하세요.",
-          "confirm": "{{service}} 연결"
+          "confirm": "{{service}} 연결",
+          "modeLabel": "Connection method",
+          "modeQr": "QR Quick Setup",
+          "modeEnterprise": "Enterprise Self-Built App",
+          "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17137,6 +17165,10 @@
       "remoteEmpty": "{{device}}의「설정 → IM 봇」에서 플랫폼을 연결하고 {{name}}에게 답장을 맡기세요.",
       "remoteShared": {
         "title": "{{device}}의 다른 플랫폼"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "Enterprise Self-Built App",
+        "personalAgent": "QR Bot"
       }
     },
     "voiceMode": {
@@ -30475,8 +30507,7 @@
     "pickUiUnsupported": "원격 플러그인 호출은 대상 컴퓨터에서 파일이나 폴더를 선택할 수 없습니다. 해당 컴퓨터에서 직접 진행하세요.",
     "localControlDisabled": "이 컴퓨터에서 대상 컴퓨터의 원격 제어가 비활성화되어 있습니다. 이 기기의 Cindy 설정에서 다시 켜 주세요.",
     "localRevoked": "이 컴퓨터에서 대상 컴퓨터의 원격 접근 권한이 취소되었습니다. 이 기기의 Cindy 설정에서 다시 승인해 주세요."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "닫기",
     "message": "메모리 부족 후 창이 자동으로 복구되었습니다. 실행 중인 작업은 유지됩니다.",

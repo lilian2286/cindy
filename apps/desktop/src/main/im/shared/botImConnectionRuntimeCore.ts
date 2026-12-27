@@ -11,17 +11,30 @@ import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthoriza
 import { withBotProfileLocks } from '../../maker-ipc/botProfileLock';
 import { throwIpcError } from '../../utils/ipcValidate';
 import {
+  normalizeFeishuGroupBotPolicy,
   type BotImChannel,
   type BotImConnectionAddInput,
   type BotImConnectionAddResult,
+  type BotImConnectionGroup,
   type BotImConnectionGroupsPayload,
   type BotImDiscordChannelsPayload,
+  type BotImFeishuAppMode,
   type BotImConnectionListPayload,
   type BotImConnectionRecord,
   type BotImConnectionRemoveResult,
   type BotImConnectionView,
+  type FeishuGroupBotPolicyPatch,
   type FeishuReplySettingInput,
 } from '../../../shared/botImConnection';
+import { feishuBotGroups } from '../feishu/groupList';
+import {
+  feishuConnectionSettingsKey,
+  listFeishuGroupBotPolicies,
+  readFeishuAppMode,
+  readFeishuGroupBotPolicy,
+  writeFeishuAppMode,
+  writeFeishuGroupBotPolicy,
+} from './chatSettingsStore';
 import {
   addBotImConnectionRecord,
   claimIMessageGroup,
@@ -320,6 +333,21 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
   }
 
   function toView(record: BotImConnectionRecord): BotImConnectionView {
+    if (record.channel === 'feishu') {
+      const settingsKey = feishuConnectionSettingsKey(record.id);
+      let feishuAppMode = record.feishuAppMode;
+      let feishuGroupPolicies = record.feishuGroupPolicies;
+      try {
+        feishuAppMode = readFeishuAppMode(settingsKey) ?? feishuAppMode;
+        const storedPolicies = listFeishuGroupBotPolicies(settingsKey);
+        if (Object.keys(storedPolicies).length > 0) feishuGroupPolicies = storedPolicies;
+      } catch {
+      }
+      return connectionViewOf(record, instances.get(record.id)?.transport, {
+        ...(feishuAppMode ? { feishuAppMode } : {}),
+        ...(feishuGroupPolicies ? { feishuGroupPolicies } : {}),
+      });
+    }
     return connectionViewOf(record, instances.get(record.id)?.transport);
   }
 
@@ -545,7 +573,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     let admitted = false;
     const request: PendingAdd = { id: randomBytes(6).toString('hex'), conflictWindowMs: options.rejectConflictWithinMs ?? 0 };
     try {
-      return await track(addRequest.run(request, () => addOperations.add(input, {
+      const result = await track(addRequest.run(request, () => addOperations.add(input, {
         ...options,
         assertCurrent: () => {
           writer();
@@ -563,6 +591,23 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
           return !current || current === request.live;
         },
       })));
+      if (input.channel === 'feishu') {
+        const appMode: BotImFeishuAppMode = input.feishuAppMode ?? 'enterprise-self-built';
+        try {
+          writeFeishuAppMode(feishuConnectionSettingsKey(result.connection.id), appMode);
+          broadcastChanged();
+          const refreshed = buildBotImConnectionListPayload();
+          const refreshedConn = refreshed.connections.find((c) => c.id === result.connection.id) ?? {
+            ...result.connection,
+            feishuAppMode: appMode,
+          };
+          return { ...refreshed, connection: refreshedConn };
+        } catch (err) {
+          log.warn(`bot im connection ${result.connection.id}: persist feishuAppMode failed: ${String(err)}`);
+          return { ...result, connection: { ...result.connection, feishuAppMode: appMode } };
+        }
+      }
+      return result;
     } finally { publishing.delete(request.id); }
   }
 
@@ -644,20 +689,98 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     }));
   }
 
-  const listBotImConnectionGroups = addOperations.listGroups;
+  async function listBotImConnectionGroups(id: string): Promise<BotImConnectionGroupsPayload> {
+    const record = readBotImConnection(id);
+    if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+    if (record.channel !== 'feishu') {
+      return addOperations.listGroups(id);
+    }
+    const settingsKey = feishuConnectionSettingsKey(id);
+    const storedPolicies = (() => {
+      try {
+        return listFeishuGroupBotPolicies(settingsKey);
+      } catch {
+        return {};
+      }
+    })();
+    const byId = new Map<string, { chatName: string | null; avatarUrl: string | null }>();
+    const live = instances.get(id)?.transport;
+    if (live?.kind === 'feishu' && live.im.getStatus().kind === 'connected') {
+      const botKey = record.botContextId || live.im.getBotAppId() || id;
+      try {
+        const remoteGroups = await feishuBotGroups(live.im, botKey, false);
+        for (const group of remoteGroups) {
+          byId.set(group.chatId, { chatName: group.name, avatarUrl: group.avatarUrl });
+        }
+      } catch (err) {
+        log.warn(`bot im connection ${id}: remote feishu group list unavailable: ${String(err)}`);
+      }
+    }
+    try {
+      const known = await requireDeps().listKnownGroups(record);
+      for (const group of known) {
+        if (!byId.has(group.chatId)) {
+          byId.set(group.chatId, { chatName: group.chatName, avatarUrl: null });
+        } else if (!byId.get(group.chatId)?.chatName && group.chatName) {
+          byId.set(group.chatId, { chatName: group.chatName, avatarUrl: byId.get(group.chatId)?.avatarUrl ?? null });
+        }
+      }
+    } catch (err) {
+      log.warn(`bot im connection ${id}: known feishu groups lookup failed: ${String(err)}`);
+    }
+    for (const chatId of Object.keys(record.groupActivation ?? {})) {
+      if (!byId.has(chatId)) byId.set(chatId, { chatName: null, avatarUrl: null });
+    }
+    for (const chatId of Object.keys(storedPolicies)) {
+      if (!byId.has(chatId)) byId.set(chatId, { chatName: null, avatarUrl: null });
+    }
+    const groups: BotImConnectionGroup[] = Array.from(byId.entries()).map(([chatId, meta]) => {
+      const activationFallback = record.groupActivation?.[chatId];
+      const policy = storedPolicies[chatId]
+        ?? normalizeFeishuGroupBotPolicy({}, activationFallback ? { groupActivation: activationFallback } : {});
+      const activation = policy.groupActivation;
+      return {
+        chatId,
+        chatName: meta.chatName,
+        ...(meta.avatarUrl ? { avatarUrl: meta.avatarUrl } : {}),
+        activation,
+        policy,
+      };
+    });
+    return { connectionId: id, groups };
+  }
 
   async function setBotImConnectionGroupMode(
     id: string,
     chatId: string,
     mode: 'mention' | 'always',
+    options?: { policy?: FeishuGroupBotPolicyPatch; chatName?: string | null },
   ): Promise<BotImConnectionGroupsPayload> {
-    ports.assertWritable(readBotImConnection(id)?.channel);
+    const existing = readBotImConnection(id);
+    ports.assertWritable(existing?.channel);
     const transport = instances.get(id)?.transport;
-    const updated = await setBotImConnectionGroupActivation(id, chatId, mode, transport?.kind === 'imessage' ? transport.im.groupAuthorization(chatId) : null);
+    const nextMode = options?.policy?.groupActivation ?? mode;
+    const updated = await setBotImConnectionGroupActivation(
+      id,
+      chatId,
+      nextMode,
+      transport?.kind === 'imessage' ? transport.im.groupAuthorization(chatId) : null,
+    );
     if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
     const live = instances.get(id);
     if (live) live.record = updated;
-    log.info(`bot im connection ${id}: group ${chatId.slice(-6)} activation=${mode}`);
+    if (updated.channel === 'feishu') {
+      const settingsKey = feishuConnectionSettingsKey(id);
+      const current = readFeishuGroupBotPolicy(settingsKey, chatId);
+      writeFeishuGroupBotPolicy(
+        settingsKey,
+        chatId,
+        { ...current, ...(options?.policy ?? {}), groupActivation: nextMode },
+        options?.chatName ?? null,
+      );
+      broadcastChanged();
+    }
+    log.info(`bot im connection ${id}: group ${chatId.slice(-6)} activation=${nextMode}`);
     return listBotImConnectionGroups(id);
   }
 

@@ -290,7 +290,7 @@ export function createMessageHandler(
       return false;
     };
 
-    if (channel === 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
+    if ((channel === 'imessage' || channel === 'feishu') && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
     const hasContent = event.text.length > 0 || event.attachments.length > 0
       || event.unsupported.some(entry => entry.retrievable);
@@ -332,7 +332,7 @@ export function createMessageHandler(
     };
     if (!event.delivery) await notifyUnsupported();
 
-    if (channel !== 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
+    if (channel !== 'imessage' && channel !== 'feishu' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
     const channelNoteSourcePromise: Promise<ImChannelNoteSource | null> = (async () => {
       try {

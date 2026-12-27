@@ -16989,6 +16989,30 @@
         "mode": {
           "mention": "Hanya @",
           "always": "Selalu"
+        },
+        "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
+        "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
+        "feishuPolicy": {
+          "configure": "Group settings",
+          "whoCanAskLabel": "Who can ask",
+          "whoCanAsk": {
+            "all": "All members",
+            "trusted": "Trusted members only"
+          },
+          "trustedIdsLabel": "Trusted member open_ids",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy (comma-separated)",
+          "guestPermissionLabel": "Guest permission tier",
+          "guestPermission": {
+            "chat": "Chat only (no tools)",
+            "readOnlyProject": "Read-only project",
+            "auto": "Auto (confirm sensitive)",
+            "sameAsOwner": "Same as account"
+          },
+          "allowGuestMemoryLabel": "Allow guest memory",
+          "summaryEnabledLabel": "Long reply summary",
+          "systemPromptLabel": "Group instructions",
+          "systemPromptPlaceholder": "Optional instructions applied only in this group",
+          "save": "Save"
         }
       },
       "plugin": {
@@ -17087,7 +17111,11 @@
           "stepCreate": "Buat aplikasi kustom di Platform Terbuka dan tambahkan kemampuan bot. Di “Manajemen izin”, pastikan izin membaca pesan obrolan pribadi (im:message.p2p_msg:readonly) dan mengirim pesan sebagai aplikasi (im:message:send_as_bot) sudah aktif; untuk menerima @ di grup juga perlu im:message.group_at_msg:readonly.",
           "stepCredentials": "Buka “Kredensial & Info Dasar” di aplikasi, lalu salin App ID dan App Secret.",
           "stepConnect": "Isi kredensial di bawah, lalu klik “Hubungkan {{service}}” untuk membuat koneksi. Di “Event & Callback” pada Platform Terbuka, pilih langganan long connection dan tambahkan event “Terima pesan” (im.message.receive_v1). Di “Konfigurasi callback”, pilih long connection untuk menerima callback dan tambahkan “Interaksi balasan kartu” (card.action.trigger) agar tombol kartu berfungsi. Terbitkan versi aplikasi, tunggu persetujuan bila diperlukan, lalu kirim pesan ke bot dan klik tombol kartu untuk verifikasi.",
-          "confirm": "Hubungkan {{service}}"
+          "confirm": "Hubungkan {{service}}",
+          "modeLabel": "Connection method",
+          "modeQr": "QR Quick Setup",
+          "modeEnterprise": "Enterprise Self-Built App",
+          "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17191,6 +17219,10 @@
       "remoteEmpty": "Sambungkan platform di Pengaturan → Bot IM di {{device}} lalu serahkan ke {{name}}.",
       "remoteShared": {
         "title": "Platform lain di {{device}}"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "Enterprise Self-Built App",
+        "personalAgent": "QR Bot"
       }
     },
     "voiceMode": {
@@ -30597,8 +30629,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",

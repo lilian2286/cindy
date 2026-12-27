@@ -17231,6 +17231,30 @@
         "mode": {
           "mention": "@ uniquement",
           "always": "Toujours"
+        },
+        "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
+        "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
+        "feishuPolicy": {
+          "configure": "Group settings",
+          "whoCanAskLabel": "Who can ask",
+          "whoCanAsk": {
+            "all": "All members",
+            "trusted": "Trusted members only"
+          },
+          "trustedIdsLabel": "Trusted member open_ids",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy (comma-separated)",
+          "guestPermissionLabel": "Guest permission tier",
+          "guestPermission": {
+            "chat": "Chat only (no tools)",
+            "readOnlyProject": "Read-only project",
+            "auto": "Auto (confirm sensitive)",
+            "sameAsOwner": "Same as account"
+          },
+          "allowGuestMemoryLabel": "Allow guest memory",
+          "summaryEnabledLabel": "Long reply summary",
+          "systemPromptLabel": "Group instructions",
+          "systemPromptPlaceholder": "Optional instructions applied only in this group",
+          "save": "Save"
         }
       },
       "plugin": {
@@ -17330,7 +17354,11 @@
           "stepCreate": "Créez une application personnalisée sur l'Open Platform et ajoutez-lui la capacité bot. Dans Permissions, vérifiez que la lecture des messages privés (im:message.p2p_msg:readonly) et l'envoi de messages en tant qu'application (im:message:send_as_bot) sont activés. La réception des @mentions de groupe nécessite également im:message.group_at_msg:readonly.",
           "stepCredentials": "Ouvrez Credentials & Basic Info dans votre application et copiez l'App ID et l'App Secret.",
           "stepConnect": "Saisissez les identifiants ci-dessous et cliquez sur « Connecter {{service}} » pour établir une connexion. Dans Events & Callbacks sur l'Open Platform, sélectionnez le mode d'abonnement par connexion longue et ajoutez l'événement Receive message (im.message.receive_v1). Dans Callback Configuration, sélectionnez le mode connexion longue et ajoutez le callback Card action (card.action.trigger) pour que les boutons des cartes fonctionnent. Publiez la version de l'application, attendez l'approbation si nécessaire, puis envoyez un message au bot et cliquez sur un bouton de carte pour vérifier que les deux fonctionnent.",
-          "confirm": "Connecter {{service}}"
+          "confirm": "Connecter {{service}}",
+          "modeLabel": "Connection method",
+          "modeQr": "QR Quick Setup",
+          "modeEnterprise": "Enterprise Self-Built App",
+          "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17425,6 +17453,10 @@
       "remoteEmpty": "Connectez des plateformes dans Réglages → Bots de messagerie sur {{device}} et confiez-les à {{name}}.",
       "remoteShared": {
         "title": "Autres plateformes sur {{device}}"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "Enterprise Self-Built App",
+        "personalAgent": "QR Bot"
       }
     },
     "voiceMode": {
@@ -31072,8 +31104,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Cet ordinateur a désactivé le contrôle à distance pour l’ordinateur cible. Réactivez-le dans les paramètres Cindy sur cet appareil.",
     "localRevoked": "Cet ordinateur a révoqué l’accès à distance pour l’ordinateur cible. Réautorisez-le dans les paramètres Cindy sur cet appareil."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",

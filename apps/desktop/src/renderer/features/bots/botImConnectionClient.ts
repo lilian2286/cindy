@@ -17,6 +17,7 @@ import type {
   BotImConnectionRemoveResult,
   BotImGroupActivationMode,
   BotImPluginBindInput,
+  FeishuGroupBotPolicyPatch,
   FeishuReplySettingInput,
 } from '../../../shared/botImConnection';
 
@@ -125,6 +126,25 @@ export function setBotImConnectionGroupActivation(
 ): Promise<BotImConnectionGroupsPayload> {
   if (!api?.setGroupActivation) return Promise.reject(new Error('botImConnection IPC unavailable'));
   return api.setGroupActivation({ id, chatId, mode });
+}
+
+export function setBotImConnectionGroupPolicy(
+  api: BotImConnectionApi | null,
+  id: string,
+  chatId: string,
+  mode: BotImGroupActivationMode,
+  policy: FeishuGroupBotPolicyPatch,
+  chatName?: string | null,
+): Promise<BotImConnectionGroupsPayload> {
+  if (!api?.setGroupActivation) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  const payload = {
+    id,
+    chatId,
+    mode,
+    policy,
+    ...(chatName !== undefined ? { chatName } : {}),
+  } as Parameters<NonNullable<BotImConnectionApi['setGroupActivation']>>[0];
+  return api.setGroupActivation(payload);
 }
 
 export function botImConnectionFeishuReplySupported(api: BotImConnectionApi | null): boolean {

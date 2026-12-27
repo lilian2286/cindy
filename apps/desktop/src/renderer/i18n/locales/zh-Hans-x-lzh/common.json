@@ -16945,6 +16945,30 @@
         "mode": {
           "mention": "仅 @",
           "always": "尽应"
+        },
+        "feishuHint": "按群配置 {{name}} 的发言范围、触发方式、权限层级与长回复摘要。",
+        "feishuEmpty": "暂未发现飞书群组。将机器人拉入群聊后点击刷新。",
+        "feishuPolicy": {
+          "configure": "群配置",
+          "whoCanAskLabel": "允许提问的成员",
+          "whoCanAsk": {
+            "all": "全部群成员",
+            "trusted": "仅受信任成员"
+          },
+          "trustedIdsLabel": "受信任成员 open_id",
+          "trustedIdsPlaceholder": "ou_xxx, ou_yyy（逗号分隔）",
+          "guestPermissionLabel": "群成员工具权限",
+          "guestPermission": {
+            "chat": "仅对话（不使用工具）",
+            "readOnlyProject": "只读项目",
+            "auto": "自动（敏感操作确认）",
+            "sameAsOwner": "与绑定账号一致"
+          },
+          "allowGuestMemoryLabel": "允许群成员写入记忆",
+          "summaryEnabledLabel": "长回复摘要折叠",
+          "systemPromptLabel": "群专属提示词",
+          "systemPromptPlaceholder": "可选，仅在此群生效的指令",
+          "save": "保存"
         }
       },
       "plugin": {
@@ -17042,7 +17066,11 @@
           "stepCreate": "于开放平台建企业自建应用，并增机器人能力。于「权限管理」确认已开通读取单聊消息（im:message.p2p_msg:readonly）与以应用身份发消息（im:message:send_as_bot）之权限；欲收群聊 @ 讯，另需 im:message.group_at_msg:readonly。",
           "stepCredentials": "开应用程序之「凭证与基础信息」，录 App ID 与 App Secret。",
           "stepConnect": "将凭证填入下方，点「连接{{service}}」以建连接。归开放平台「事件与回调」，将订阅方式设为使用长连接接收事件，并添加接收消息（im.message.receive_v1）事件。于回调配置中选使用长连接接收回调，并添加卡片回传交互（card.action.trigger），令卡片按钮可用。完成版本发布，如需审核则待其通过，再遣讯予机器人并点卡片按钮以验之。",
-          "confirm": "连{{service}}"
+          "confirm": "连{{service}}",
+          "modeLabel": "接入方式",
+          "modeQr": "扫码快速接入",
+          "modeEnterprise": "企业自建应用",
+          "enterpriseDescription": "直接填入 App ID 和 App Secret，将{{service}}企业自建应用绑定给 {{name}}。"
         },
         "wecom": {
           "botIdLabel": "Bot ID",
@@ -17137,6 +17165,10 @@
       "remoteEmpty": "于 {{device}} 之「设置 → IM 机器人」接入平台，付 {{name}} 应答。",
       "remoteShared": {
         "title": "{{device}} 上之他平台"
+      },
+      "feishuMode": {
+        "enterpriseSelfBuilt": "企业自建应用",
+        "personalAgent": "扫码机器人"
       }
     },
     "voiceMode": {
@@ -30475,8 +30507,7 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "闭之",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
