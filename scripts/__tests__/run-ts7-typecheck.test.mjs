@@ -138,6 +138,7 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
         }
       : { TMPDIR: '/tmp' };
     assert.equal(resolveTypecheckLockDir(isolatedEnv), resolveTypecheckLockDir(normalEnv));
+    assert.equal(path.basename(resolveTypecheckLockDir(normalEnv)), 'cindy-typecheck-locks-' + (process.getuid?.() ?? 'local'));
   });
 
   it('keeps explicit memory caps below the budget floor and takes the strictest cgroup ancestor limit', () => {
@@ -319,6 +320,59 @@ describe('acquireConcurrencySlot', () => {
     assert.equal(notices.length, 1);
     assert.match(notices[0], /desktop:main/);
     waiter.release();
+  });
+
+  it('creates private typecheck locks and refuses a linked lock directory', () => {
+    const root = makeTempDir();
+    const lockDir = path.join(root, 'locks');
+    const slot = acquireConcurrencySlot({ maxSlots: 1, lockDir });
+    slot.release();
+    if (process.getuid) assert.equal(fs.lstatSync(lockDir).mode & 0o077, 0);
+    const link = path.join(root, 'link');
+    fs.symlinkSync(lockDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(() => acquireConcurrencySlot({ maxSlots: 1, lockDir: link }), /Unsafe typecheck lock directory/);
+  });
+
+  it('rejects another user’s lock directory before scanning its claims', t => {
+    const lockDir = makeTempDir();
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (name, ...args) => {
+      const stat = lstat(name, ...args);
+      if (name === lockDir) stat.uid = (process.getuid?.() ?? 0) + 1;
+      return stat;
+    });
+    const getuid = process.getuid;
+    try {
+      if (!getuid) process.getuid = () => 0;
+      assert.throws(() => acquireConcurrencySlot({ maxSlots: 1, lockDir }), /Unsafe typecheck lock directory/);
+      assert.deepEqual(fs.readdirSync(lockDir), []);
+    } finally {
+      if (!getuid) delete process.getuid;
+    }
+  });
+
+  it('never follows a stale claim replaced by a link after enumeration', t => {
+    const lockDir = makeTempDir();
+    const target = makeTempDir();
+    const claim = path.join(lockDir, 'claim-linked');
+    const marker = path.join(target, '999999-abcdef');
+    fs.writeFileSync(marker, 'keep');
+    const stale = new Date(Date.now() - 60_000);
+    fs.utimesSync(target, stale, stale);
+    fs.mkdirSync(claim);
+    const read = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (dir, options) => {
+      const entries = read(dir, options);
+      if (dir === lockDir && options?.withFileTypes) {
+        fs.rmdirSync(claim);
+        fs.symlinkSync(target, claim, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return entries;
+    });
+    const slot = acquireConcurrencySlot({ maxSlots: 1, lockDir, isPidAlive: () => false });
+    slot.release();
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    assert.ok(fs.lstatSync(claim).isSymbolicLink());
   });
 
   it('cleans up abandoned claim directories left by dead processes', () => {

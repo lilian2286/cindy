@@ -159,14 +159,6 @@ export function registerBotImConnectionIpc(): void {
       return pluginConnections.bind(payload).then(() => buildBotImConnectionListPayload());
     }
     const parsed = parseBotImConnectionAddInput(payload);
-    if (parsed.channel === 'feishu') {
-      const rawMode = (payload as { feishuAppMode?: unknown } | null)?.feishuAppMode;
-      const feishuAppMode =
-        rawMode === 'personal-agent' || rawMode === 'enterprise-self-built'
-          ? rawMode
-          : 'enterprise-self-built';
-      return addBotImConnection({ ...parsed, feishuAppMode });
-    }
     return addBotImConnection(parsed);
   });
   ipcMain.handle('botImConnection:get-imessage-config', (e, payload) => {

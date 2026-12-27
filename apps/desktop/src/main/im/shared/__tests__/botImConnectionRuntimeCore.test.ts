@@ -7,7 +7,8 @@ import { activeOwnerScopeKey, commitVolatileAppSession } from '../../../appSessi
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
 import { admitTaskAction, assertTaskActionCurrent, TaskActionAuthorizationError } from '../../../maker-ipc/taskActionAuthorization.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
-import { addBotImConnectionRecord, secretKeyPrefixFor } from '../botImConnectionStore.js';
+import { parseBotImConnectionAddInput } from '../botImConnectionAddCore.js';
+import { addBotImConnectionRecord, readBotImConnection, secretKeyPrefixFor } from '../botImConnectionStore.js';
 import { createTeammateImRuntime, type BotImRuntimePorts, type BotImTransportInstance } from '../botImConnectionRuntimeCore.js';
 import type { IMStatus } from '@cindy/im';
 
@@ -25,6 +26,8 @@ function fixture() {
   const secrets = new Map<string, string>();
   const callbacks = new Set<(status: IMStatus) => void>();
   const guards: Array<() => void> = [];
+  const modes: Array<string | undefined> = [];
+  const saveCredentials = vi.fn(async () => ({ verdict: 'connected' }));
   const dispose = vi.fn(async () => {});
   const ports: BotImRuntimePorts = {
     activeOwnerScopeKey, isAppSessionBoundaryPending: () => false,
@@ -43,7 +46,8 @@ function fixture() {
   const runtime = createTeammateImRuntime(ports, {
     create(_row, check) {
       guards.push(check);
-      const im = { dispose, getOwnerOpenId: () => null, getStatus: () => ({ kind: 'idle' }),
+      modes.push(_row.feishuAppMode);
+      const im = { dispose, saveCredentials, getOwnerOpenId: () => null, getStatus: () => ({ kind: 'idle' }),
         onStatusChange(listener: (status: IMStatus) => void) {
           callbacks.add(listener);
           return () => callbacks.delete(listener);
@@ -53,8 +57,26 @@ function fixture() {
     settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, discordToken: null, wecomBotId: null, dingtalkAppKey: null }),
     listKnownGroups: async () => [], removeWechatCompanionBinding: async () => {},
   });
-  return { runtime, ports, secrets, windows, callbacks, guards, dispose, revoke() { epoch++; } };
+  return { runtime, ports, secrets, windows, callbacks, guards, modes, saveCredentials, dispose, revoke() { epoch++; } };
 }
+
+it.each([undefined, 'ou_designated'])('persists the manual app mode before first transport creation with designated ID %s', async ownerUserId => {
+  const { runtime, modes, saveCredentials } = fixture();
+  const payload = { channel: 'feishu', botId: 'fixture', service: 'feishu', appId: 'cli_test', appSecret: 'fixture',
+    feishuAppMode: 'personal-agent', ownerUserId };
+  expect(() => parseBotImConnectionAddInput({ ...payload, ownerUserId: 'invalid' })).toThrow('ownerUserId is invalid');
+  const result = await runtime.addBotImConnection(parseBotImConnectionAddInput(payload));
+  const stored = readBotImConnection(result.connection.id)!;
+  expect(stored.feishuAppMode).toBe('enterprise-self-built');
+  expect(stored).not.toHaveProperty('ownerUserId');
+  expect(saveCredentials).toHaveBeenCalledWith({
+    appId: 'cli_test', appSecret: 'fixture', service: 'feishu', ...(ownerUserId ? { ownerOpenId: ownerUserId } : {}),
+  });
+  await runtime.stopBotImConnections(true);
+  runtime.instantiate(stored, () => {});
+  expect(modes).toEqual(['enterprise-self-built', 'enterprise-self-built']);
+  await runtime.stopBotImConnections(true);
+});
 
 it('shares one live transport across consumers and delivers status to both windows only for the original lease', async () => {
   const { runtime, windows, callbacks, guards, dispose, revoke } = fixture();

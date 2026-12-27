@@ -433,6 +433,16 @@ function policyFromStored(
   );
 }
 
+export function readPersonalFeishuGroupBotPolicy(
+  botKey: string, chatId: string, rootPath?: string,
+): FeishuGroupBotPolicy | undefined {
+  const stored = readImChatSettings('feishu', botKey, chatId, rootPath);
+  if (!stored || (stored.guestPermission === undefined && stored.whoCanAsk === undefined
+    && !stored.trustedMemberIds?.length && stored.allowGuestMemory === undefined
+    && stored.groupActivation === undefined && !stored.systemPrompt && stored.summaryEnabled === undefined)) return;
+  return policyFromStored(stored);
+}
+
 export function readFeishuGroupBotPolicy(
   botKey: string,
   chatId: string,

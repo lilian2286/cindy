@@ -17069,6 +17069,8 @@
           "confirm": "連{{service}}",
           "modeLabel": "連線方式",
           "modeQr": "掃碼快速設定",
+          "ownerOpenIdLabel": "君之 Open ID（可略）",
+          "ownerOpenIdHint": "填君於此應用之 Open ID，則此帳號得全權。留空則惟受群訊。",
           "modeEnterprise": "企業自建應用程式",
           "enterpriseDescription": "直接填入 App ID 與 App Secret，將{{service}}企業自建應用程式綁定給 {{name}}。"
         },

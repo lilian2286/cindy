@@ -517,6 +517,48 @@ describe('feishu group inbound gate', () => {
     expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('keeps the unbound group and DM admission paths exclusive when disableTofuOwnerClaim=%s', async disableTofuOwnerClaim => {
+    await runInScope(createFeishuScope({ host: null, guests: true, disableTofuOwnerClaim }), async () => {
+      try {
+        let bound: string | null = null;
+        mocks.firstAllowed.mockImplementation(() => bound);
+        mocks.checkOwner.mockImplementation(id => bound === id);
+        mocks.tryClaimOwner.mockImplementationOnce(() => { bound = STRANGER; return true; });
+        await connect();
+        const events = collectEvents();
+        const receive = mocks.eventHandlers['im.message.receive_v1']!;
+        await receive(groupMessage({ sender: STRANGER, messageId: 'om_before' }));
+        expect(events.map(e => e.speaker?.isOwner)).toEqual(disableTofuOwnerClaim ? [false] : []);
+        const dm = groupMessage({ sender: STRANGER, messageId: 'om_dm', mentions: [], text: 'hello' });
+        dm.message.chat_type = 'p2p';
+        await receive(dm);
+        if (disableTofuOwnerClaim) {
+          expect(mocks.tryClaimOwner).not.toHaveBeenCalled();
+          expect(mocks.firstAllowed()).toBeNull();
+          expect(events).toHaveLength(1);
+          expect(events[0].verifiedOwnerRespondentId).toBeUndefined();
+          bound = OWNER;
+          await receive({ ...dm, message: { ...dm.message, message_id: 'om_other' } });
+          dm.sender.sender_id.open_id = OWNER;
+          dm.message.message_id = 'om_designated';
+          await receive(dm);
+          expect(events.map(e => e.senderId)).toEqual(['g/oc_chat1', OWNER]);
+          expect(mocks.tryClaimOwner).not.toHaveBeenCalled();
+        } else {
+          expect(mocks.tryClaimOwner).toHaveBeenCalledExactlyOnceWith(STRANGER);
+          expect(mocks.firstAllowed()).toBe(STRANGER);
+          await receive(groupMessage({ sender: OWNER, messageId: 'om_after' }));
+          expect(events.map(e => e.senderId)).toEqual([STRANGER, 'g/oc_chat1']);
+          expect(events[1].speaker?.isOwner).toBe(false);
+        }
+      } finally {
+        mocks.tryClaimOwner.mockReset().mockReturnValue(false);
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
+
   it('guest group access never grants private-message access', async () => {
     await runInScope(createFeishuScope({ host: null, guests: true }), async () => {
       try {

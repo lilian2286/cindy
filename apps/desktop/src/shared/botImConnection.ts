@@ -12,6 +12,10 @@ export function isBotImGroupChatId(value: unknown): value is string {
 
 export type BotImFeishuService = 'feishu' | 'lark';
 export type BotImFeishuAppMode = 'personal-agent' | 'enterprise-self-built';
+export function isFeishuOwnerOpenId(value: unknown): value is string {
+  return typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(value);
+}
+
 export type FeishuGroupWhoCanAsk = 'all' | 'trusted';
 export type FeishuGroupGuestPermission = GroupBotGuestPermission;
 
@@ -340,6 +344,7 @@ export type BotImConnectionAddInput =
       appSecret: string;
       service: BotImFeishuService;
       feishuAppMode?: BotImFeishuAppMode;
+      ownerUserId?: string;
     }
   | { botId: string; channel: 'wecom'; wecomBotId: string; secret: string }
   | { botId: string; channel: 'dingtalk'; appKey: string; appSecret: string }

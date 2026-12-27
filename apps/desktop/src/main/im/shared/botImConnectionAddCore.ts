@@ -6,6 +6,7 @@ import { throwIpcError } from '../../utils/ipcValidate';
 import { createIpcError } from '../../../shared/ipc-errors';
 import {
   BOT_IM_CONNECT_TIMEOUT_REASON,
+  isFeishuOwnerOpenId,
   type BotImChannel,
   type BotImConnectionAddInput,
   type BotImConnectionAddResult,
@@ -47,7 +48,7 @@ export interface BotImConnectionAddPorts {
   assertWritable(channel: BotImChannel): void;
   readBotStatus(botId: string): Promise<string | null>;
   identityInUse(channel: BotImChannel, value: string, ignoreSettings: boolean): boolean;
-  addRecord(input: { botId: string; channel: BotImChannel; service?: BotImFeishuService }): Promise<BotImConnectionRecord>;
+  addRecord(input: Pick<BotImConnectionRecord, 'botId' | 'channel' | 'service' | 'feishuAppMode'>): Promise<BotImConnectionRecord>;
   updateRecord: typeof updateBotImConnectionRecord;
   removeRecord(id: string): Promise<unknown>;
   readRecord(id: string): BotImConnectionRecord | null;
@@ -63,6 +64,16 @@ export interface BotImConnectionAddPorts {
   broadcast(): void;
   listPayload(): BotImConnectionListPayload;
   settleMs?: number;
+}
+
+export function parseFeishuOwnerUserId(input: { ownerUserId?: unknown; ownerOpenId?: unknown }): string | undefined {
+  const value = input.ownerUserId === undefined ? input.ownerOpenId : input.ownerUserId;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || (input.ownerOpenId !== undefined && input.ownerOpenId !== value)
+    || (value.trim() && !isFeishuOwnerOpenId(value.trim()))) {
+    throwIpcError('INVALID_PARAMS', 'ownerUserId is invalid');
+  }
+  return value.trim() || undefined;
 }
 
 export function parseBotImConnectionAddInput(payload: unknown): BotImConnectionAddInput {
@@ -89,7 +100,8 @@ export function parseBotImConnectionAddInput(payload: unknown): BotImConnectionA
     const service: BotImFeishuService = p.service === 'lark' ? 'lark' : 'feishu';
     if (!appId || appId.length > 128) throwIpcError('INVALID_PARAMS', 'appId is invalid');
     if (!appSecret || appSecret.length > 512) throwIpcError('INVALID_PARAMS', 'appSecret is invalid');
-    return { botId, channel: 'feishu', appId, appSecret, service };
+    const ownerUserId = parseFeishuOwnerUserId(p);
+    return { botId, channel: 'feishu', appId, appSecret, service, ...(ownerUserId ? { ownerUserId } : {}) };
   }
   if (p.channel === 'wecom') {
     const wecomBotId = text(p.wecomBotId), secret = text(p.secret);
@@ -188,7 +200,14 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
     if (ports.identityInUse(input.channel, identityValueOf(input), options.adoptingSettingsBot === true))
       throwIpcError('PRECONDITION_FAILED', IDENTITY_IN_USE[input.channel]);
     check();
-    let record = await ports.addRecord({ botId: input.botId, channel: input.channel, ...(input.channel === 'feishu' ? { service: input.service } : {}) });
+    const owner = options.ownerUserId?.trim() || (input.channel === 'feishu' ? parseFeishuOwnerUserId(input) : undefined);
+    let record = await ports.addRecord({
+      botId: input.botId, channel: input.channel,
+      ...(input.channel === 'feishu' ? {
+        service: input.service,
+        feishuAppMode: input.feishuAppMode ?? (options.adoptingSettingsBot ? 'personal-agent' : 'enterprise-self-built'),
+      } : {}),
+    });
     const discard = async (error: unknown): Promise<never> => {
       if (options.canRollback && !options.canRollback()) throw error;
       await ports.removeRecord(record.id);
@@ -230,7 +249,7 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
     try {
       failure = await runOutsideTaskActionContext(() =>
         runOutsideDeviceLinkInvokeContext(() =>
-          configure(transport, input, options.ownerUserId?.trim() ?? '', ports.settleMs ?? ASYNC_CONNECT_SETTLE_MS, check)));
+          configure(transport, input, owner ?? '', ports.settleMs ?? ASYNC_CONNECT_SETTLE_MS, check)));
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }

@@ -17060,6 +17060,8 @@
           "confirm": "連線{{service}}",
           "modeLabel": "連線方式",
           "modeQr": "掃碼快速設定",
+          "ownerOpenIdLabel": "你的 Open ID（選填）",
+          "ownerOpenIdHint": "填入你在此應用程式的 Open ID，你的帳號將取得完整權限。留空則只接收群組訊息。",
           "modeEnterprise": "企業自建應用程式",
           "enterpriseDescription": "直接填入 App ID 與 App Secret，將{{service}}企業自建應用程式綁定給 {{name}}。"
         },

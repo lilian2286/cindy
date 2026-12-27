@@ -13,7 +13,7 @@ import type { ImOrchestratorConfig } from './types.js';
 import type { ImOrchestrator } from './orchestrator.js';
 import type { BotImTransportInstance } from './botImConnectionCore.js';
 import { readBotImConnection, secretKeyPrefixFor } from './botImConnectionStore.js';
-import { feishuConnectionSettingsKey, readFeishuGroupBotPolicy } from './chatSettingsStore.js';
+import { feishuConnectionSettingsKey, readFeishuAppMode, readFeishuGroupBotPolicy } from './chatSettingsStore.js';
 import type { WechatIM } from '../wechat/WechatIMCore.js';
 
 export const DINGTALK_CONFIG: ImOrchestratorConfig = {
@@ -59,8 +59,12 @@ export function createBotImTransport(record: BotImConnectionRecord, bots: Return
       return { kind: channel, im, orchestrator: adapters.telegram(im, TELEGRAM_ORCHESTRATOR_CONFIG, options) };
     }
     case 'feishu': {
-      const im = bots.createBotFeishuIM(prefix, id);
       const settingsKey = feishuConnectionSettingsKey(id);
+      const mode = record.feishuAppMode ?? readFeishuAppMode(settingsKey);
+      const im = bots.createBotFeishuIM(prefix, id, {
+        disableTofuOwnerClaim: mode === 'enterprise-self-built',
+        ignoreLegacyTofuOwner: !record.feishuAppMode && mode === 'enterprise-self-built',
+      });
       return {
         kind: channel,
         im,

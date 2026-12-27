@@ -17357,6 +17357,8 @@
           "confirm": "Conectar {{service}}",
           "modeLabel": "Connection method",
           "modeQr": "QR Quick Setup",
+          "ownerOpenIdLabel": "Tu Open ID (opcional)",
+          "ownerOpenIdHint": "Introduce tu Open ID de esta aplicación para dar acceso total a tu cuenta. Déjalo en blanco para recibir solo mensajes de grupo.",
           "modeEnterprise": "Enterprise Self-Built App",
           "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },

@@ -1300,6 +1300,27 @@ describe('BotChannelsPage multi-platform add dialog', () => {
     expect(api.adopt).not.toHaveBeenCalled();
   });
 
+  it.each(['', 'ou_designated'])('submits only an explicitly designated enterprise Open ID (%s)', async ownerUserId => {
+    const api = installApi({ connections: [] });
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('radio', { name: 'bots.channels.platform.feishu' }));
+    fireEvent.click(dialog.getByRole('radio', { name: 'bots.channels.add.feishu.modeEnterprise' }));
+    fireEvent.change(dialog.getByLabelText('bots.channels.add.feishu.appIdLabel'), { target: { value: 'cli_test' } });
+    fireEvent.change(dialog.getByLabelText('bots.channels.add.feishu.appSecretLabel'), { target: { value: 'fixture' } });
+    const owner = dialog.getByLabelText('bots.channels.add.feishu.ownerOpenIdLabel');
+    const submit = dialog.getByRole('button', { name: /^bots\.channels\.add\.feishu\.confirm:/ });
+    fireEvent.change(owner, { target: { value: 'invalid' } });
+    expect(submit.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(owner, { target: { value: ownerUserId } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(api.add).toHaveBeenCalledWith({
+      botId: mia.id, channel: 'feishu', appId: 'cli_test', appSecret: 'fixture', service: 'feishu',
+      feishuAppMode: 'enterprise-self-built', ...(ownerUserId ? { ownerUserId } : {}),
+    }));
+  });
+
   it('cancels an active Feishu QR registration when switching platforms or closing the dialog', async () => {
     const api = installApi({ connections: [] });
     render(<BotChannelsPage bot={mia} />);

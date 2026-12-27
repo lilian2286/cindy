@@ -10,6 +10,7 @@ import { ConnectionRetry, withConnectionRetryGuard } from '@cindy/im/connection-
 import { bindImRuntimePorts, type ImRuntimePorts } from '../shared/runtimePorts.js';
 import * as account from '../accountBoundary.js';
 import { createBotImTransports } from '../hostCore.js';
+import { feishuConnectionSettingsKey, writeFeishuAppMode } from '../shared/chatSettingsStore.js';
 import { createBotImTransport } from '../shared/botImTransportFactoryCore.js';
 import { wireFeishuOrchestrator } from '../feishu/index.js';
 import { TELEGRAM_ORCHESTRATOR_CONFIG, wireTelegramOrchestrator } from '../telegram/index.js';
@@ -520,6 +521,38 @@ it.each(['draining', 'quarantined', 'remote'])('fences the real iMessage teammat
     detach();
   }
 });
+
+it.each(['enterprise-self-built', 'personal-agent', 'legacy-enterprise'] as const)(
+  'applies the %s binding boundary to the Feishu transport before it starts', async mode => {
+    const host = {
+      paths: { feishuMediaDir: profile },
+      secrets: { read: (key: string) => key.endsWith('feishu_bot_owner_open_id') ? 'ou_persisted' : null },
+    } as unknown as IMHost;
+    const detach = bindImRuntimePorts({
+      sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => vi.fn() },
+    } as unknown as ImRuntimePorts);
+    try {
+      const record = { id: id(3), channel: 'feishu' as const, botId: 'team', botContextId: null, createdAt: 1,
+        ...(mode === 'legacy-enterprise' ? {} : { feishuAppMode: mode }) };
+      if (mode === 'legacy-enterprise') writeFeishuAppMode(feishuConnectionSettingsKey(record.id), 'enterprise-self-built');
+      const bots = createBotImTransports(host, {} as Parameters<typeof createBotImTransports>[1]);
+      const transport = createBotImTransport(record, bots, {
+        feishu: { ui: { cards: { project: {} } } },
+      } as unknown as Parameters<typeof createBotImTransport>[2]);
+      if (transport.kind !== 'feishu') throw new Error('unexpected transport');
+      try {
+        expect(transport.im.scope.disableTofuOwnerClaim).toBe(mode !== 'personal-agent');
+        await transport.im.init();
+        expect(transport.im.getOwnerOpenId()).toBe(mode === 'legacy-enterprise' ? null : 'ou_persisted');
+      } finally {
+        transport.orchestrator.unregister();
+        await transport.im.dispose();
+      }
+    } finally {
+      detach();
+    }
+  },
+);
 
 it('identifies dedicated Feishu messages as teammate inbound even without a personal transport', async () => {
   const host = { paths: { feishuMediaDir: profile }, secrets: { read: () => null } } as unknown as IMHost;

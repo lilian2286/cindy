@@ -18,7 +18,6 @@ import {
   type BotImConnectionGroup,
   type BotImConnectionGroupsPayload,
   type BotImDiscordChannelsPayload,
-  type BotImFeishuAppMode,
   type BotImConnectionListPayload,
   type BotImConnectionRecord,
   type BotImConnectionRemoveResult,
@@ -32,7 +31,6 @@ import {
   listFeishuGroupBotPolicies,
   readFeishuAppMode,
   readFeishuGroupBotPolicy,
-  writeFeishuAppMode,
   writeFeishuGroupBotPolicy,
 } from './chatSettingsStore';
 import {
@@ -338,7 +336,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       let feishuAppMode = record.feishuAppMode;
       let feishuGroupPolicies = record.feishuGroupPolicies;
       try {
-        feishuAppMode = readFeishuAppMode(settingsKey) ?? feishuAppMode;
+        feishuAppMode ??= readFeishuAppMode(settingsKey);
         const storedPolicies = listFeishuGroupBotPolicies(settingsKey);
         if (Object.keys(storedPolicies).length > 0) feishuGroupPolicies = storedPolicies;
       } catch {
@@ -573,7 +571,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     let admitted = false;
     const request: PendingAdd = { id: randomBytes(6).toString('hex'), conflictWindowMs: options.rejectConflictWithinMs ?? 0 };
     try {
-      const result = await track(addRequest.run(request, () => addOperations.add(input, {
+      return await track(addRequest.run(request, () => addOperations.add(input, {
         ...options,
         assertCurrent: () => {
           writer();
@@ -591,23 +589,6 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
           return !current || current === request.live;
         },
       })));
-      if (input.channel === 'feishu') {
-        const appMode: BotImFeishuAppMode = input.feishuAppMode ?? 'enterprise-self-built';
-        try {
-          writeFeishuAppMode(feishuConnectionSettingsKey(result.connection.id), appMode);
-          broadcastChanged();
-          const refreshed = buildBotImConnectionListPayload();
-          const refreshedConn = refreshed.connections.find((c) => c.id === result.connection.id) ?? {
-            ...result.connection,
-            feishuAppMode: appMode,
-          };
-          return { ...refreshed, connection: refreshedConn };
-        } catch (err) {
-          log.warn(`bot im connection ${result.connection.id}: persist feishuAppMode failed: ${String(err)}`);
-          return { ...result, connection: { ...result.connection, feishuAppMode: appMode } };
-        }
-      }
-      return result;
     } finally { publishing.delete(request.id); }
   }
 

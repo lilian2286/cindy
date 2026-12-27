@@ -48,9 +48,12 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
     return readBotImConnection(id);
   }
   return {
-    createBotFeishuIM(secretKeyPrefix: string, connectionId: string) {
+    createBotFeishuIM(
+      secretKeyPrefix: string, connectionId: string,
+      binding: Pick<FeishuIMOptions, 'disableTofuOwnerClaim' | 'ignoreLegacyTofuOwner'>,
+    ) {
       return createFeishuIM(host, {
-        secretKeyPrefix, ipc: false, guests: true,
+        secretKeyPrefix, ipc: false, guests: true, ...binding,
         shouldAnnounceLifecycle: ports.shouldAnnounceFeishuLifecycle,
         requestGuard: ports.feishuRequestGuard,
         resultOnlyReplies: () => read(connectionId)?.feishuReply?.progressCard === false,

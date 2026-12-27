@@ -52,7 +52,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
   it('hydrates the Feishu persona only for the verified group session and project', async () => {
     const projectDir = process.cwd();
     const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, whoCanAsk: 'trusted' as const, trustedMemberIds: ['member'],
-      allowGuestMemory: true, projectDir };
+      allowGuestMemory: true, projectDir, systemPrompt: 'Always answer in bullet points.' };
     const turn = resolveFeishuGroupTurn({ policy, senderId: 'member', sessionId: 'lane', isOwner: false });
     const route = 'im:feishu:app:g:oc_team';
     const opts: MakerSessionCreateOpts = { id: 'lane', agentKind: 'pi', model: 'm', workingDir: '/private' };
@@ -73,6 +73,8 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(opts.botProfilePrompt).toBe(SOUL.trim());
     expect(prompt(opts)).toContain('老搭档');
     expect(prompt(opts)).toContain('shared summary');
+    expect(prompt(opts).match(/## Group Instructions/g)).toHaveLength(1);
+    expect(prompt(opts).split('Always answer in bullet points.')).toHaveLength(2);
     expect(opts.makerMemoryEnabled).toBe(false);
   });
 

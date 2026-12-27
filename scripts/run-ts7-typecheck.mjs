@@ -186,6 +186,8 @@ function releaseSlotOwner(slotPath, owner) {
 function reclaimSlot(slotPath, isPidAlive) {
   let owners;
   try {
+    const stat = fs.lstatSync(slotPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Unsafe typecheck slot');
     owners = fs.readdirSync(slotPath);
   } catch (err) {
     if (err?.code === 'ENOENT') return;
@@ -215,7 +217,9 @@ function reclaimAbandonedClaims(lockDir, isPidAlive, now = Date.now) {
     const claimPath = path.join(lockDir, entry.name);
     let mtimeMs;
     try {
-      mtimeMs = fs.statSync(claimPath).mtimeMs;
+      const stat = fs.lstatSync(claimPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+      mtimeMs = stat.mtimeMs;
     } catch {
       continue;
     }
@@ -225,7 +229,7 @@ function reclaimAbandonedClaims(lockDir, isPidAlive, now = Date.now) {
 }
 
 export function resolveTypecheckLockDir(env = process.env) {
-  return path.join(resolveSharedLockRoot(env), 'cindy-typecheck-locks');
+  return path.join(resolveSharedLockRoot(env), 'cindy-typecheck-locks-' + (process.getuid?.() ?? 'local'));
 }
 
 export function acquireConcurrencySlot({
@@ -244,7 +248,11 @@ export function acquireConcurrencySlot({
     return { slotPath: null, release() {} };
   }
 
-  fs.mkdirSync(lockDir, { recursive: true });
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  const directory = fs.lstatSync(lockDir);
+  if (directory.isSymbolicLink() || !directory.isDirectory() || (process.getuid && directory.uid !== process.getuid())) {
+    throw new Error('Unsafe typecheck lock directory');
+  }
   reclaimAbandonedClaims(lockDir, isPidAlive, now);
   const prepared = fs.mkdtempSync(path.join(lockDir, 'claim-'));
   const owner = `${pid}-${randomUUID()}`;

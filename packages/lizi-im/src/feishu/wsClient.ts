@@ -940,7 +940,7 @@ async function processClaimedMessage(
     const activation = getScope().groupActivationFor(chatId);
     if (!mentionedBot && activation !== 'always') return;
     const guestAllowed = getScope().guestsFor(chatId, senderOpenId);
-    if (!ownerGuard.firstAllowed() && !guestAllowed) {
+    if (!ownerGuard.firstAllowed() && (!getScope().disableTofuOwnerClaim || !guestAllowed)) {
       log.info('[feishu/wsClient] drop group mention: no owner bound yet');
       return;
     }
@@ -975,7 +975,7 @@ async function processClaimedMessage(
       abandonTopic = paired.abandonTopic;
     }
   } else {
-    if (ownerGuard.tryClaimOwner(senderOpenId)) {
+    if (!getScope().disableTofuOwnerClaim && ownerGuard.tryClaimOwner(senderOpenId)) {
       log.info(`[feishu/wsClient] TOFU: claimed owner ...${senderOpenId.slice(-8)}`);
       emitRendererStatus();
       try {

@@ -77,6 +77,8 @@ export interface FeishuIMOptions {
   secretKeyPrefix?: string;
   ipc?: boolean;
   registerAsDefault?: boolean;
+  disableTofuOwnerClaim?: boolean;
+  ignoreLegacyTofuOwner?: boolean;
   guests?: FeishuGuestsResolver;
   groupActivation?: FeishuGroupActivationResolver;
   summaryEnabled?: FeishuSummaryEnabledResolver;
@@ -122,6 +124,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       log: this.log,
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
+      disableTofuOwnerClaim: options.disableTofuOwnerClaim,
+      ignoreLegacyTofuOwner: options.ignoreLegacyTofuOwner,
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
       ...(options.groupActivation !== undefined ? { groupActivation: options.groupActivation } : {}),
       ...(options.summaryEnabled !== undefined ? { summaryEnabled: options.summaryEnabled } : {}),
@@ -403,10 +407,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     const announceEnabled = storage.readLifecycleAnnouncement();
     wsClient.setLifecycleAnnouncement(announceEnabled);
     ownerGuard.loadFromDisk();
-    const owner = ownerGuard.firstAllowed();
-    this.log.info(
-      `init: owner=${owner ? `...${owner.slice(-8)}` : '<none, will TOFU on first message>'}`,
-    );
+    this.log.info(ownerGuard.firstAllowed() ? 'init: owner bound'
+      : this.scope.disableTofuOwnerClaim ? 'init: group access only' : 'init: awaiting private binding');
     const creds = storage.readCredentials();
     if (!creds) {
       this.log.info('no saved credentials, stay idle');

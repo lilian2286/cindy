@@ -73,6 +73,15 @@ export async function createFeishuGroupRuntime(
   return session;
 }
 
+export function isFeishuGroupScopeCurrent(scope: Pick<ChannelToolScope, 'assertCurrent'> | undefined): boolean {
+  try {
+    scope?.assertCurrent?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function matchesFeishuGroupRuntime(session: Session, group?: FeishuGroupRuntime) {
   return active.get(session) === (group && runtimeKey(group));
 }

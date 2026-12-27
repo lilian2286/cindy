@@ -17069,6 +17069,8 @@
           "confirm": "{{service}} 연결",
           "modeLabel": "Connection method",
           "modeQr": "QR Quick Setup",
+          "ownerOpenIdLabel": "내 Open ID(선택 사항)",
+          "ownerOpenIdHint": "이 앱에서 사용하는 내 Open ID를 입력하면 해당 계정에 모든 권한이 부여됩니다. 비워 두면 그룹 메시지만 받습니다.",
           "modeEnterprise": "Enterprise Self-Built App",
           "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },

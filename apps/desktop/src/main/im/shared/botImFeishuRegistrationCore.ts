@@ -3,6 +3,7 @@ import type {
   BotImFeishuRegistrationBeginResult,
   BotImFeishuRegistrationStatus,
 } from '../../../shared/botImConnection';
+import { parseFeishuOwnerUserId } from './botImConnectionAddCore.js';
 import { throwIpcError } from '../../utils/ipcValidate';
 import {
   cancelFeishuConnectionRegistration,
@@ -112,7 +113,7 @@ export async function connectEnterpriseFeishuApp(
   deps: EnterpriseFeishuAppConnectDeps,
   payload: unknown,
 ): Promise<{ connection: { id: string } }> {
-  const p = payload as { botId?: unknown; appId?: unknown; appSecret?: unknown; service?: unknown } | null;
+  const p = payload as { botId?: unknown; appId?: unknown; appSecret?: unknown; service?: unknown; ownerUserId?: unknown; ownerOpenId?: unknown } | null;
   const botId = typeof p?.botId === 'string' ? p.botId.trim() : '';
   if (!botId) throwIpcError('INVALID_PARAMS', 'botId is required');
   const appId = typeof p?.appId === 'string' ? p.appId.trim() : '';
@@ -120,6 +121,7 @@ export async function connectEnterpriseFeishuApp(
   const appSecret = typeof p?.appSecret === 'string' ? p.appSecret.trim() : '';
   if (!appSecret) throwIpcError('INVALID_PARAMS', 'appSecret is required');
   const service = p?.service === 'lark' ? 'lark' : 'feishu';
+  const ownerUserId = parseFeishuOwnerUserId(p ?? {});
 
   const ownerKey = deps.activeOwnerKey();
   const stillOwner = () => !deps.isOwnerBoundaryPending() && deps.activeOwnerKey() === ownerKey;
@@ -136,6 +138,7 @@ export async function connectEnterpriseFeishuApp(
       appSecret,
       service,
       feishuAppMode: 'enterprise-self-built',
+      ...(ownerUserId ? { ownerUserId } : {}),
     },
     { shouldProceed: stillOwner },
   );

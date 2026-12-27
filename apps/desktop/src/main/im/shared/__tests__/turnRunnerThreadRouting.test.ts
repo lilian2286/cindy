@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY } from '../../../../shared/botImConnection.js';
+import { createFeishuGroupTurnPermissionPolicy } from '../../feishu/permissionPolicy.js';
 import { noteFeishuGroupRuntimeStarted } from '../../feishu/groupRuntime.js';
 import { setMainLocale } from '../../../i18n.desktop';
 import path from 'node:path';
@@ -374,6 +375,27 @@ it('reports pending inbound input only for the target session while a turn is in
   harnesses.get(sessionId)!.emit({ type: 'done', data: null } as AgentEvent);
   await turn;
   await vi.waitFor(() => expect(runner.hasPendingSessionInput?.(sessionId)).toBe(false));
+});
+
+it('retains the personal group member approval policy without silently forcing chat or a read-only project', async () => {
+  const userId = 'g/oc_classic';
+  const scope = { channel: 'feishu' as const, chatKind: 'group' as const, chatId: 'oc_classic', threadId: '',
+    botId: 'T1', laneUserId: userId, requesterIsOwner: false, triggerMessageId: 'om_1', companion: false,
+    im: {} as never, respondent: 'member', readGroupPolicy: () => undefined };
+  runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, { personalGuests: { queueLimit: 2 } });
+  const input = { botContextId: 'T1', userId, userMessageId: 'om_1', text: 'inspect', attachments: [], channelToolScope: scope };
+  await runner.runAgentTurn(input);
+  expect(getMaker().createSession).not.toHaveBeenCalled();
+  const policy = createFeishuGroupTurnPermissionPolicy('om_1', false);
+  await runner.runAgentTurn({ ...input, turnPermissionPolicy: policy });
+  const h = harnesses.get(sessionIdFor('T1', userId))!;
+  expect(h.send).toHaveBeenCalledTimes(1);
+  const opts = h.send.mock.calls[0][1];
+  expect(opts.toolsDisabled).not.toBe(true);
+  expect(opts.turnPermissionPolicy).toMatchObject({ origin: policy.origin, confirmationSurface: 'channel' });
+  expect(opts.turnPermissionPolicy.forceConfirmToolCall('Write', { file_path: 'file.txt' })).toBe(true);
+  expect(getMaker().createSession).not.toHaveBeenCalledWith(expect.objectContaining({ readOnlyTools: true }));
+  h.emit({ type: 'done', data: null } as AgentEvent);
 });
 
 it.each(['chat', 'read-only-project'] as const)('enforces %s on the active Feishu group input before either approval surface', async guestPermission => {

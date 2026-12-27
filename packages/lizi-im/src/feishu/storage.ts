@@ -193,6 +193,7 @@ export function readAppId(): string | null {
 }
 
 export function readOwnerOpenId(): string | null {
+  if (getScope().ignoreLegacyTofuOwner) return null;
   return getHost().secrets.read(K(KEY_OWNER_OPEN_ID));
 }
 

@@ -205,6 +205,22 @@ describe('Enterprise Self-Built Feishu App direct connection', () => {
     );
   });
 
+  it('only accepts an explicit Feishu Open ID for enterprise access', async () => {
+    const deps = {
+      readBotStatus: async () => 'active', activeOwnerKey: () => 'owner-1', isOwnerBoundaryPending: () => false,
+      addConnection: vi.fn(async () => ({ connection: { id: 'conn-ent-2' } })),
+    };
+    const input = { botId: 'bot-1', appId: 'cli_app', appSecret: 'fixture', service: 'feishu' };
+    for (const invalid of [1234, 'user', 'ou_bad id', 'ou_', 'ou_' + 'x'.repeat(126)]) {
+      await expect(connectEnterpriseFeishuApp(deps, { ...input, ownerUserId: invalid })).rejects.toThrow('ownerUserId is invalid');
+    }
+    expect(deps.addConnection).not.toHaveBeenCalled();
+    await connectEnterpriseFeishuApp(deps, { ...input, ownerOpenId: ' ou_bound ' });
+    expect(deps.addConnection).toHaveBeenCalledWith(expect.objectContaining({
+      feishuAppMode: 'enterprise-self-built', ownerUserId: 'ou_bound',
+    }), expect.objectContaining({ shouldProceed: expect.any(Function) }));
+  });
+
   it('rejects missing credentials or inactive bots', async () => {
     const base = {
       readBotStatus: async () => 'active',

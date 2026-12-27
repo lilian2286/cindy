@@ -85,6 +85,8 @@ function normalizeRecord(id: string, raw: unknown): Omit<BotImConnectionRecord, 
     channel: r.channel,
     createdAt,
     ...(service ? { service } : {}),
+    ...(service && (r.feishuAppMode === 'personal-agent' || r.feishuAppMode === 'enterprise-self-built')
+      ? { feishuAppMode: r.feishuAppMode } : {}),
     ...(Object.keys(iMessageGroupRoutes).length ? { iMessageGroupRoutes } : {}),
     botContextId,
     ...(groupActivation ? { groupActivation } : {}),
@@ -217,7 +219,7 @@ export function listBotImConnectionsForBot(botId: string): BotImConnectionRecord
 }
 
 export async function addBotImConnectionRecord(
-  input: { botId: string; channel: BotImChannel; service?: BotImFeishuService },
+  input: Pick<BotImConnectionRecord, 'botId' | 'channel' | 'service' | 'feishuAppMode'>,
   deps: { now?: () => number; id?: () => string; assertWritable?: () => void } = {},
 ): Promise<BotImConnectionRecord> {
   const id = (deps.id ?? (() => randomBytes(6).toString('hex')))();
@@ -227,6 +229,7 @@ export async function addBotImConnectionRecord(
     channel: input.channel,
     createdAt: (deps.now ?? Date.now)(),
     ...(input.channel === 'feishu' ? { service: input.service ?? 'feishu' } : {}),
+    ...(input.channel === 'feishu' && input.feishuAppMode ? { feishuAppMode: input.feishuAppMode } : {}),
     botContextId: null,
   };
   await file.updateAtomic(

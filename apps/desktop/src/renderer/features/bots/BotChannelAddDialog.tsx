@@ -32,6 +32,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import type { InstalledGhost } from '../../../shared/ghost';
 import {
   BOT_IM_CONNECT_TIMEOUT_REASON,
+  isFeishuOwnerOpenId,
   type BotImAdoptablePersonalBot,
   type BotImChannel,
   type BotImConnectionAddInput,
@@ -147,6 +148,7 @@ export function BotChannelAddDialog({
   const [feishuManual, setFeishuManual] = useState(false);
   const [feishuAppId, setFeishuAppId] = useState('');
   const [feishuAppSecret, setFeishuAppSecret] = useState('');
+  const [feishuOwner, setFeishuOwner] = useState('');
   const [wecomBotId, setWecomBotId] = useState('');
   const [wecomSecret, setWecomSecret] = useState('');
   const [wecomManual, setWecomManual] = useState(false);
@@ -281,6 +283,7 @@ export function BotChannelAddDialog({
     setError(null);
     setSource('manual');
     setFeishuManual(false);
+    setFeishuOwner('');
     setWecomManual(false);
   }, [channel]);
 
@@ -302,6 +305,7 @@ export function BotChannelAddDialog({
           ? filled(token, ownerUserId)
           : channel === 'feishu'
             ? feishuEnterpriseMode && filled(feishuAppId, feishuAppSecret)
+              && (!feishuOwner.trim() || isFeishuOwnerOpenId(feishuOwner.trim()))
             : channel === 'wecom'
               ? filled(wecomBotId, wecomSecret)
               : channel === 'dingtalk'
@@ -340,6 +344,7 @@ export function BotChannelAddDialog({
           appSecret: trimmedAppSecret,
           service,
           feishuAppMode: 'enterprise-self-built',
+          ...(feishuOwner.trim() ? { ownerUserId: feishuOwner.trim() } : {}),
         };
       }
       case 'wecom': {
@@ -606,6 +611,7 @@ export function BotChannelAddDialog({
                           onValueChange={(next) => {
                             setError(null);
                             setFeishuManual(next === 'enterprise');
+                            setFeishuOwner('');
                           }}
                           optionClassName="text-12"
                           options={[
@@ -628,7 +634,7 @@ export function BotChannelAddDialog({
                               <SegmentedControl
                                 aria-label={t('bots.channels.add.feishu.serviceLabel')}
                                 value={service}
-                                onValueChange={(next) => setService(next)}
+                                onValueChange={(next) => { setService(next); setFeishuOwner(''); }}
                                 optionClassName="text-12"
                                 options={[
                                   { value: 'feishu', label: t('bots.channels.platform.feishu') },
@@ -643,7 +649,7 @@ export function BotChannelAddDialog({
                                 {...control}
                                 mono
                                 value={feishuAppId}
-                                onChange={setFeishuAppId}
+                                onChange={(value) => { setFeishuAppId(value); setFeishuOwner(''); }}
                                 placeholder={t('bots.channels.add.feishu.appIdPlaceholder')}
                                 autoComplete="off"
                                 spellCheck={false}
@@ -663,6 +669,23 @@ export function BotChannelAddDialog({
                                 value={feishuAppSecret}
                                 onChange={setFeishuAppSecret}
                                 placeholder={t('bots.channels.add.feishu.appSecretPlaceholder')}
+                                autoComplete="off"
+                                spellCheck={false}
+                                disabled={busy}
+                              />
+                            )}
+                          </FormField>
+                          <FormField
+                            label={t('bots.channels.add.feishu.ownerOpenIdLabel')}
+                            hint={t('bots.channels.add.feishu.ownerOpenIdHint')}
+                          >
+                            {(control) => (
+                              <Input
+                                {...control}
+                                mono
+                                value={feishuOwner}
+                                onChange={setFeishuOwner}
+                                placeholder="ou_…"
                                 autoComplete="off"
                                 spellCheck={false}
                                 disabled={busy}

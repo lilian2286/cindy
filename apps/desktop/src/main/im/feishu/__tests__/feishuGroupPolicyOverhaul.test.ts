@@ -18,6 +18,8 @@ import {
   listFeishuGroupBotPolicies,
   readFeishuAppMode,
   readFeishuGroupBotPolicy,
+  readPersonalFeishuGroupBotPolicy,
+  writeImChatSettings,
   writeFeishuAppMode,
   writeFeishuGroupBotPolicy,
 } from '../../shared/chatSettingsStore';
@@ -25,7 +27,9 @@ import {
   evaluateFeishuGroupPermissionInteraction,
   formatFeishuGroupFinalReplyText,
 } from '../../shared/turnRunner';
-import { buildFeishuAdapter } from '../adapter';
+import { buildFeishuAdapter, desktopFeishuAdapterPorts } from '../adapter';
+import { buildFeishuAdapterCore, feishuGroupPolicyReader } from '../adapterCore';
+import { isFeishuGroupScopeCurrent } from '../groupRuntime';
 import {
   createFeishuGroupTurnPermissionPolicy,
   isFeishuGroupMemberAllowed,
@@ -80,6 +84,15 @@ describe('chatSettingsStore Feishu group policy & appMode persistence', () => {
   afterEach(() => {
     chatSettingsTesting.resetCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('does not turn a legacy personal members or project setting into an execution tier', () => {
+    const key = 'cli_personal';
+    const chat = 'oc_classic';
+    writeImChatSettings('feishu', key, chat, { members: true, projectDir: tmpDir }, null, tmpDir);
+    expect(readPersonalFeishuGroupBotPolicy(key, chat, tmpDir)).toBeUndefined();
+    writeFeishuGroupBotPolicy(key, chat, { guestPermission: 'chat' }, null, tmpDir);
+    expect(readPersonalFeishuGroupBotPolicy(key, chat, tmpDir)).toMatchObject({ guestPermission: 'chat' });
   });
 
   it('persists and reads back per-group Feishu policies and appMode without breaking legacy JSON', () => {
@@ -310,6 +323,47 @@ describe('Feishu adapter ambient reply judge and per-group system prompt', () =>
     };
   }
 
+  it('keeps the legacy personal gate while applying the normalized companion default', () => {
+    const im = fakeFeishuIm();
+    const config = { agentKind: 'claude-code', defaultModel: 'm', defaultPermissionMode: 'auto' } as const;
+    const event = ambientEvent();
+    expect(feishuGroupPolicyReader(im, {})('oc_team')).toBeUndefined();
+    const personal = buildFeishuAdapter(im, config);
+    expect(personal.turnPermissionPolicyFor?.(event)).toMatchObject({ confirmationSurface: 'channel' });
+    const personalScope = personal.channelToolScopeFor?.(event);
+    if (personalScope?.channel !== 'feishu') throw new Error('expected Feishu scope');
+    expect(personalScope.readGroupPolicy?.()).toBeUndefined();
+    const companion = { companionBotId: 'bot', connectionId: 'abcdef123456' };
+    expect(feishuGroupPolicyReader(im, companion)('oc_team')).toMatchObject(DEFAULT_FEISHU_GROUP_BOT_POLICY);
+    expect(buildFeishuAdapter(im, config, companion).turnPermissionPolicyFor?.(event)).toBeUndefined();
+    expect(evaluateFeishuGroupPermissionInteraction({ channel: 'feishu', userId: event.senderId, requesterIsOwner: false }))
+      .toEqual({ block: false });
+  });
+
+  it('returns false on a revoked scope without throwing from a permission check', () => {
+    expect(isFeishuGroupScopeCurrent(undefined)).toBe(true);
+    expect(isFeishuGroupScopeCurrent({ assertCurrent: () => {} })).toBe(true);
+    expect(isFeishuGroupScopeCurrent({ assertCurrent: () => { throw new Error('revoked'); } })).toBe(false);
+  });
+
+  it.each(['policy', 'judge'] as const)('skips ambient messages on %s failure without exposing message text', async source => {
+    const warn = vi.fn();
+    const event = ambientEvent();
+    const judge = vi.fn(async () => { throw new Error(event.text); });
+    const adapter = buildFeishuAdapterCore(fakeFeishuIm(), {
+      agentKind: 'claude-code', defaultModel: 'm', defaultPermissionMode: 'auto',
+    }, { ...desktopFeishuAdapterPorts, log: { warn } }, {
+      readGroupPolicy: () => {
+        if (source === 'policy') throw new Error(event.text);
+        return { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, groupActivation: 'always' };
+      },
+      ambientJudge: judge,
+    });
+    await expect(adapter.ambientTurnGate?.(event)).resolves.toBe('skip');
+    expect(judge).toHaveBeenCalledTimes(source === 'judge' ? 1 : 0);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Feishu ambient decision unavailable');
+  });
+
   it('routes Feishu ambient messages through ambientReplyJudge and skips when verdict is not reply', async () => {
     const judge = vi
       .fn()
@@ -352,8 +406,9 @@ describe('Feishu adapter ambient reply judge and per-group system prompt', () =>
     expect(await adapter.ambientTurnGate?.(ambientEvent())).toBe('skip');
 
     const prepared = await adapter.prepareAgentTurnText?.(ambientEvent({ ambient: false, invoked: true }));
-    expect(prepared?.agentText).toContain('<group_instructions>');
-    expect(prepared?.agentText).toContain('Always answer in bullet points.');
+    expect(prepared?.agentText).toContain(ambientEvent().text);
+    expect(prepared?.agentText).not.toContain('<group_instructions>');
+    expect(prepared?.agentText).not.toContain('Always answer in bullet points.');
   });
 
   it('skips ambient messages when groupActivation is mention or sender is not trusted', async () => {

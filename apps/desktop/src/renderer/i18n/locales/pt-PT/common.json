@@ -17357,6 +17357,8 @@
           "confirm": "Ligar {{service}}",
           "modeLabel": "Connection method",
           "modeQr": "QR Quick Setup",
+          "ownerOpenIdLabel": "O seu Open ID (opcional)",
+          "ownerOpenIdHint": "Introduza o seu Open ID desta aplicação para conceder acesso total à sua conta. Deixe em branco para receber apenas mensagens de grupo.",
           "modeEnterprise": "Enterprise Self-Built App",
           "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },

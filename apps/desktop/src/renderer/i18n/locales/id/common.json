@@ -17114,6 +17114,8 @@
           "confirm": "Hubungkan {{service}}",
           "modeLabel": "Connection method",
           "modeQr": "QR Quick Setup",
+          "ownerOpenIdLabel": "Open ID Anda (opsional)",
+          "ownerOpenIdHint": "Masukkan Open ID Anda untuk aplikasi ini agar akun Anda mendapat akses penuh. Kosongkan untuk hanya menerima pesan grup.",
           "modeEnterprise": "Enterprise Self-Built App",
           "enterpriseDescription": "Bind an Enterprise Self-Built {{service}} App directly with App ID and App Secret for {{name}}."
         },

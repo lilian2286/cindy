@@ -19,6 +19,7 @@ import {
   feishuConnectionSettingsKey,
   imChatMembersAllowed,
   readFeishuGroupBotPolicy,
+  readPersonalFeishuGroupBotPolicy,
   readImChatSettings,
 } from './chatSettingsStore.js';
 import {
@@ -26,7 +27,7 @@ import {
   resolveFeishuGroupExecutionHandoff,
 } from '../feishu/permissionPolicy.js';
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../shared/botImConnection';
-import { createFeishuGroupRuntime, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
+import { createFeishuGroupRuntime, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
 import { imChatSource } from './chatSources.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
@@ -283,7 +284,7 @@ export function evaluateFeishuGroupPermissionInteraction(input: {
   if (input.channel !== 'feishu') return { block: false };
   const lane = decodeFeishuLaneUserId(input.userId);
   if (!lane) return { block: false };
-  if (input.requesterIsOwner) return { block: false };
+  if (input.requesterIsOwner || !input.policy) return { block: false };
   const handoff = resolveFeishuGroupExecutionHandoff({
     chatId: lane.chatId,
     isOwner: false,
@@ -736,7 +737,9 @@ export function createTurnRunner(
       : botContextId || adapter.getBotContextId?.() || '';
     if (!settingsKey) return undefined;
     try {
-      return readFeishuGroupBotPolicy(settingsKey, lane.chatId);
+      return deps.instanceKey?.startsWith('feishu#')
+        ? readFeishuGroupBotPolicy(settingsKey, lane.chatId)
+        : readPersonalFeishuGroupBotPolicy(settingsKey, lane.chatId);
     } catch {
       return undefined;
     }
@@ -1209,24 +1212,31 @@ export function createTurnRunner(
     let groupRuntime: FeishuGroupRuntime | undefined;
     if (feishuScope?.channel === 'feishu' && feishuScope.chatKind === 'group'
       && !resolveTurnRequesterIsOwner(args.requesterIsOwner, feishuScope)) {
-      const readPolicy = () => feishuScope.readGroupPolicy?.() ?? resolveFeishuGroupPolicyForLane(userId, botContextId)
-        ?? DEFAULT_FEISHU_GROUP_BOT_POLICY;
+      const readPolicy = feishuScope.readGroupPolicy ?? (() =>
+        resolveFeishuGroupPolicyForLane(userId, botContextId)
+          ?? (feishuScope.companion ? DEFAULT_FEISHU_GROUP_BOT_POLICY : undefined));
       const policy = readPolicy();
-      const snapshot = JSON.stringify(policy);
-      const turn = resolveFeishuGroupTurn({
-        policy, senderId: feishuScope.respondent, isOwner: false, sessionId: target.row.id,
-        taskId: userMessageId, taskPermissionMode: target.row.permissionMode, guestCapped,
-        projectDir: target.row.workspaceKind === 'project' ? target.row.workingDir : undefined,
-      });
-      if (!turn.admitted) {
+      if (!policy && !args.turnPermissionPolicy) {
         await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-        return { kind: 'rejected', reason: 'group_member_not_admitted' };
+        return { kind: 'rejected', reason: 'guest_policy_missing' };
       }
-      const scope = { ...feishuScope, requesterIsOwner: false, groupSubject: turn.subject, assertCurrent: () => {
-        feishuScope.assertCurrent?.();
-        if (JSON.stringify(readPolicy()) !== snapshot) throw new Error('IM group policy changed');
-      } };
-      groupRuntime = { sessionId: target.row.id, companionId: target.botOwned?.botId, policy, turn, scope };
+      if (policy) {
+        const snapshot = JSON.stringify(policy);
+        const turn = resolveFeishuGroupTurn({
+          policy, senderId: feishuScope.respondent, isOwner: false, sessionId: target.row.id,
+          taskId: userMessageId, taskPermissionMode: target.row.permissionMode, guestCapped,
+          projectDir: target.row.workspaceKind === 'project' ? target.row.workingDir : undefined,
+        });
+        if (!turn.admitted) {
+          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+          return { kind: 'rejected', reason: 'group_member_not_admitted' };
+        }
+        const scope = { ...feishuScope, requesterIsOwner: false, groupSubject: turn.subject, assertCurrent: () => {
+          feishuScope.assertCurrent?.();
+          if (JSON.stringify(readPolicy()) !== snapshot) throw new Error('IM group policy changed');
+        } };
+        groupRuntime = { sessionId: target.row.id, companionId: target.botOwned?.botId, policy, turn, scope };
+      }
     }
     const coldCompanion = target.botOwned && !sessionStates.has(target.row.id)
       && !wiringInFlight.has(target.row.id) && !getMaker().getSession(target.row.id);
@@ -2155,10 +2165,7 @@ export function createTurnRunner(
     const groupModeLimit = effective === 'ask' || effective === 'auto' ? effective : undefined;
     if (!item.companionGroup || !isImChatSettingsChannel(channel)) {
       if (!group) return;
-      return { mode: groupModeLimit, enforceTurnPolicy: Boolean(policy), isCurrent: () => {
-        group.scope.assertCurrent?.();
-        return true;
-      } };
+      return { mode: groupModeLimit, enforceTurnPolicy: Boolean(policy), isCurrent: () => isFeishuGroupScopeCurrent(group.scope) };
     }
     const { botId, companionId, chatId } = item.companionGroup;
     const groupChannel = channel;
@@ -2175,7 +2182,7 @@ export function createTurnRunner(
       mode,
       enforceTurnPolicy: Boolean(policy),
       isCurrent: () => {
-        group?.scope.assertCurrent?.();
+        if (!isFeishuGroupScopeCurrent(group?.scope)) return false;
         const current = im.getStatus();
         if (current.kind !== 'connected' || (adapter.getBotContextId?.() ?? current.appId) !== botId ||
             companionId !== companionBotIdFor(botId, userId) || mode !== groupMode() ||
@@ -2208,6 +2215,14 @@ export function createTurnRunner(
     }
     if (group) return group.turn.sendOptions;
     if (channel === 'feishu' && !item.requesterIsOwner && !item.turn.notificationReply && decodeFeishuLaneUserId(userId)) {
+      if (item.channelToolScope?.channel === 'feishu' && item.channelToolScope.chatKind === 'group') {
+        item.channelToolScope.assertCurrent?.();
+        const readPolicy = item.channelToolScope.readGroupPolicy;
+        if (readPolicy ? readPolicy() : resolveFeishuGroupPolicyForLane(userId, item.turn.botContextId)) {
+          throw new Error('IM group policy changed');
+        }
+        return { turnPermissionPolicy: await resolveEffectiveTurnPolicy(item) };
+      }
       const policy = resolveFeishuGroupPolicyForLane(userId, item.turn.botContextId) ?? DEFAULT_FEISHU_GROUP_BOT_POLICY;
       const fallback = resolveFeishuGroupTurn({ policy: { ...policy, guestPermission: 'chat' }, isOwner: false });
       if (!fallback.admitted) throw new Error('IM group member not admitted');

@@ -17,6 +17,8 @@ export interface FeishuScopeOptions {
   log?: Logger;
   secretKeyPrefix?: string;
   ipc?: boolean;
+  disableTofuOwnerClaim?: boolean;
+  ignoreLegacyTofuOwner?: boolean;
   guests?: FeishuGuestsResolver;
   groupActivation?: FeishuGroupActivationResolver;
   summaryEnabled?: FeishuSummaryEnabledResolver;
@@ -31,6 +33,8 @@ export interface FeishuScope {
   scheduledTopicUpgrade: boolean;
   readonly secretKeyPrefix: string;
   readonly ipc: boolean;
+  readonly disableTofuOwnerClaim: boolean;
+  readonly ignoreLegacyTofuOwner: boolean;
   guestsFor(chatId: string, senderOpenId?: string): boolean;
   groupActivationFor(chatId: string): FeishuGroupActivationMode;
   summaryEnabledFor(chatId: string): boolean;
@@ -57,6 +61,8 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
     log: options.log ?? defaultLogger('im:feishu'),
     secretKeyPrefix: options.secretKeyPrefix ?? '',
     ipc: options.ipc !== false,
+    disableTofuOwnerClaim: options.disableTofuOwnerClaim === true,
+    ignoreLegacyTofuOwner: options.disableTofuOwnerClaim === true && options.ignoreLegacyTofuOwner === true,
     guestsFor: (chatId, senderOpenId) => {
       if (typeof guestsResolver !== 'function') return guestsResolver === true;
       try {
