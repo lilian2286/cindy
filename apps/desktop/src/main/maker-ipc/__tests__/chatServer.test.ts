@@ -273,6 +273,34 @@ describe('Chat Server result delivery and refresh', () => {
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); fixture.config = ''; vi.clearAllMocks(); });
 
+  it.each([true, false])('round-trips an optional summary only on a capable group server (supported=%s)', async supported => {
+    const messageId = execution.source_message_id;
+    const text = 'The complete body';
+    const summary = 'Short preview';
+    let posted: Record<string, unknown> | undefined;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me' && supported) return { body: { actor: { id: selfId }, capabilities: { groupBotProtocol: 1 } } };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+        posted = body;
+        return { body: { id: messageId } };
+      }
+      if (route.includes('/messages?') && posted) return { body: [{
+        ...posted, id: messageId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+        createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null,
+      }] };
+      return response(route);
+    });
+    const input = { groupId: roomId, text, summary, clientId: 'summary-test-1', mentions: { all: false, botIds: [] } };
+    expect(await service.sendMessage(input)).toMatchObject({ ok: true });
+    expect(posted?.summary).toBe(supported ? summary : undefined);
+    const result = await service.getGroup(roomId);
+    if (!result.ok) throw new Error(result.errorCode);
+    expect(result.group.messages[0]?.content).toBe(text);
+    if (supported) expect(result.group.messages[0]).toMatchObject({ summary });
+    else expect(result.group.messages[0]).not.toHaveProperty('summary');
+    expect(result.group.lastMessage?.preview).toBe(supported ? summary : text);
+  });
+
   it('continues a forward page from its newest message when the server lists newest first', async () => {
     const page = [105, 101].map(seq => ({ id: `50000000-0000-4000-8000-${String(seq).padStart(12, '0')}`, seq: String(seq),
       authorId: selfId, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: `Message ${seq}` }],
@@ -1951,6 +1979,48 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
+
+  it.each([true, false])('gates bot credentials and long reply summaries on groupBotProtocol (supported=%s)', async supported => {
+    service.dispose();
+    fixture.packaged = true;
+    const token = vi.fn(() => 'cbt_fixture');
+    deps.botBearerToken = token;
+    deps.summarizeBotReplies = true;
+    fixture.requests = [];
+    fixture.handle.mockImplementation(route => route === '/me' && supported
+      ? { body: { actor: { id: selfId }, capabilities: { groupBotProtocol: 1 } } } : response(route));
+    service = startServer();
+    await start();
+    const resultText = 'A'.repeat(230);
+    await service.settleLaneTurn({ ...terminal, resultText, activeInputClientId: vi.mocked(deps.dispatch).mock.calls[0]![0].clientId });
+    const completion = fixture.handle.mock.calls.find(([, , body]) => body?.action === 'complete')?.[2];
+    expect(completion.content[0]).toMatchObject({ text: resultText });
+    expect(completion.summary).toBe(supported ? 'A'.repeat(159) + '…' : undefined);
+    expect(fixture.requests.find(r => r.url.endsWith('/me'))).toMatchObject({ token: 'Bearer isolated-test-token', actor: undefined });
+    expect(fixture.requests.find(r => r.url.endsWith('/executions/claim'))).toMatchObject(supported
+      ? { token: 'Bearer cbt_fixture', actor: undefined } : { token: 'Bearer isolated-test-token', actor: botId });
+    if (supported) expect(token).toHaveBeenCalledWith(botId, 'https://chat.cindy.app');
+    else expect(token).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh a human session or log credentials after a rejected bot claim', async () => {
+    service.dispose();
+    fixture.packaged = true;
+    deps.botBearerToken = () => 'cbt_fixture';
+    const warn = vi.fn();
+    deps.log = { warn };
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupBotProtocol: 1 } } };
+      if (route === '/executions/claim') return { status: 401, body: { error: { code: 'INVALID_TOKEN', details: { cbt_fixture: true } } } };
+      return response(route);
+    });
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    service = startServer();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.handle.mock.calls.some(([route]) => route === '/executions/claim')).toBe(true);
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('cbt_fixture');
+  });
 
   it('tells a member how to send a file to the group (production prompt)', async () => {
     fixture.handle.mockImplementation(route => {

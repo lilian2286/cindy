@@ -13,6 +13,31 @@ describe('chatServerTransport', () => {
     vi.resetAllMocks();
   });
 
+  it('isolates a bot request from session credentials and mixed-case actor headers', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{}'));
+    const headers = { authorization: 'Bearer human', 'X-CHAT-actor': 'another', Cookie: 'session=test', 'X-Chat-Desktop': '1' };
+    await performChatHttpRequest({
+      url: new URL('https://chat.cindy.app/v1/executions/claim'), method: 'POST', headers, fetchImpl, botBearerToken: 'cbt_fixture',
+    });
+    expect(fetchImpl).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      headers: { Authorization: 'Bearer cbt_fixture', 'X-Chat-Desktop': '1' }, credentials: 'omit', redirect: 'manual',
+    }));
+    expect(headers.authorization).toBe('Bearer human');
+  });
+
+  it('rejects invalid bot credentials without fallback and drops the original transport error', async () => {
+    const fetchImpl = vi.fn(async () => { throw new Error('Bearer cbt_fixture'); });
+    const request = { url: new URL('https://chat.cindy.app/v1/me'), method: 'GET', headers: { Authorization: 'Bearer human' }, fetchImpl };
+    await expect(performChatHttpRequest({ ...request, botBearerToken: '' })).rejects.toThrow('INVALID_BOT_AUTH');
+    await expect(performChatHttpRequest({ ...request, botBearerToken: 'cbt_fixture', url: new URL('http://chat.example') }))
+      .rejects.toThrow('INVALID_BOT_AUTH');
+    const error = await performChatHttpRequest({ ...request, botBearerToken: 'cbt_fixture' }).catch(error => error);
+    expect(error.message).toBe('BOT_TRANSPORT_FAILED');
+    expect(error.cause).toBeUndefined();
+    expect(error.stack).not.toContain('cbt_fixture');
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it('uses fetchImpl with manual redirect and returns status, headers and body', async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
       status: 200,

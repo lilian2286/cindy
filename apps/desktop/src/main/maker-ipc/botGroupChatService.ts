@@ -114,6 +114,8 @@ export async function settleBotGroupLaneTerminal(
 }
 
 export interface BotGroupChatServiceDeps {
+  botBearerToken?: (actorId: string, endpoint: string) => string | undefined;
+  summarizeBotReplies?: boolean;
   chatHistoryStore?: (endpoint: string, humanActorId: string, readerActorId: string, current: () => boolean) => import('@cindy/maker-shared/chat-history').ChatHistoryStore;
   pruneChatHistoryCache?: (input: import('./chatHistoryStore.js').PruneChatHistoryCacheInput) => Promise<import('./chatHistoryStore.js').PruneChatHistoryCacheOutcome>;
   ensureLane: (input: {

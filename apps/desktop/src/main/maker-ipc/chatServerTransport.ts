@@ -18,6 +18,7 @@ export interface ChatHttpRequestOptions {
   url: URL;
   method: string;
   headers: Record<string, string>;
+  botBearerToken?: string;
   body?: string;
   timeoutMs?: number;
   maxBytes?: number;
@@ -109,6 +110,7 @@ async function performWithNetFetch(
     const fetchPromise = fetchImpl(options.url.href, {
       method: options.method,
       headers: options.headers,
+      ...(options.botBearerToken !== undefined ? { credentials: 'omit' as const } : {}),
       ...(options.body !== undefined ? { body: options.body } : {}),
       redirect: 'manual',
       signal: controller.signal,
@@ -179,7 +181,7 @@ function performWithNodeHttp(options: ChatHttpRequestOptions): Promise<ChatTrans
   });
 }
 
-export function performChatHttpRequest(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
+function sendChatHttpRequest(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
   if (options.fetchImpl) return performWithNetFetch(options.fetchImpl, options);
   const useNetFetch = options.useNetFetch ?? shouldUseElectronNetFetch();
   if (useNetFetch) {
@@ -189,6 +191,23 @@ export function performChatHttpRequest(options: ChatHttpRequestOptions): Promise
     return performWithNetFetch((url, init) => net.fetch(url, init), options);
   }
   return performWithNodeHttp(options);
+}
+
+export async function performChatHttpRequest(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
+  const token = options.botBearerToken;
+  if (token === undefined) return sendChatHttpRequest(options);
+  if (!/^cbt_[A-Za-z0-9._~-]+$/.test(token) || options.url.protocol !== 'https:' || options.url.username || options.url.password) {
+    throw new Error('INVALID_BOT_AUTH');
+  }
+  const headers = Object.fromEntries(Object.entries(options.headers)
+    .filter(([name]) => !/^(authorization|x-chat-actor|cookie)$/i.test(name)));
+  headers.Authorization = `Bearer ${token}`;
+  try {
+    return await sendChatHttpRequest({ ...options, headers });
+  } catch (error) {
+    const code = error instanceof Error ? error.message : '';
+    throw new Error(['REQUEST_TIMEOUT', 'RESPONSE_TOO_LARGE', 'CHAT_REDIRECT_REFUSED'].includes(code) ? code : 'BOT_TRANSPORT_FAILED');
+  }
 }
 
 export { isTransientGetTransportReset } from './chatTransportRecovery.js';

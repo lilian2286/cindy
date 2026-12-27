@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { botMessageSummary } from '@cindy/maker-shared/bot-sdk';
 import { createSingleFlightMap } from './botGroupRemoteResourceCore.js';
 import type { RoomAuthority } from './chatRoomOperationsCore.js';
 import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
@@ -189,6 +190,28 @@ export function isRetiredGroupWelcomeInput(item: { clientId: string; retrySource
 const CHATTER_CHANGES = new Set(['message.created', 'message.system.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
 const attachmentName = (block: Message['content'][number]) => chatAttachmentName(block, () => t('bots.groupChat.files.untitled'));
 const mediaNames = (message: Message) => chatMediaNames(message, attachmentName);
+
+function cloudMessageSummary(message: Message) {
+  return !message.deleted && message.origin !== 'system' && 'summary' in message
+    ? botMessageSummary(message.summary) : undefined;
+}
+
+function preserveCloudSummary(view: BotGroupMessageView, message: Message): BotGroupMessageView & { summary?: string } {
+  const summary = view.kind === 'message' && cloudMessageSummary(message);
+  return summary ? { ...view, summary } : view;
+}
+
+function withCloudMessageSummary(route: string, data: unknown, auto: boolean, input?: { clientId: string; summary: string }) {
+  if (!data || typeof data !== 'object' || !('content' in data) || !Array.isArray(data.content)) return data;
+  const message = /^\/conversations\/[^/]+\/(?:plans\/[^/]+\/)?messages$/.test(route);
+  const completion = /^\/conversations\/[^/]+\/executions\/[^/]+$/.test(route) && 'action' in data && data.action === 'complete';
+  if (!message && !completion) return data;
+  const explicit = message && input && 'operationId' in data && data.operationId === input.clientId ? input.summary : undefined;
+  const summary = explicit ?? ('summary' in data ? botMessageSummary(data.summary) : undefined)
+    ?? (auto ? botMessageSummary(data.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text).join(' '), true) : undefined);
+  return summary ? { ...data, summary } : data;
+}
 const CHAT_MESSAGE_TEXT_MAX = 8000;
 export function splitChatMessageText(text: string, max = CHAT_MESSAGE_TEXT_MAX): string[] {
   const pieces: string[] = [];
@@ -690,6 +713,8 @@ function createChatServer(
   let supportsGroupProject = false;
   let supportsGroupProjectGit = false;
   let supportsTeammateMentions = false;
+  let supportsGroupBotProtocol = false;
+  const outgoingSummary = new AsyncLocalStorage<{ clientId: string; summary: string }>();
   let assistantActorId: string | null = null;
   const groupProjection = createChatGroupProjection({
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
@@ -703,7 +728,21 @@ function createChatServer(
     attachmentName,
     attachment: (room, mediaId, name) => ensureAttachmentDownload(room, mediaId, name),
   });
-  const { isAssistant, isCompanion, memberName, publicMemberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
+  const { isAssistant, isCompanion, memberName, publicMemberName, shownMessages, shownSnapshot } = groupProjection;
+  const messageView = (...args: Parameters<typeof groupProjection.messageView>) =>
+    preserveCloudSummary(groupProjection.messageView(...args), args[0]);
+  const messageViews = (...args: Parameters<typeof groupProjection.messageViews>) =>
+    groupProjection.messageViews(...args).map((view, index) => preserveCloudSummary(view, args[1][index]!));
+  function groupSummary(...args: Parameters<typeof groupProjection.summary>) {
+    const projected = groupProjection.summary(...args);
+    const last = projected.lastMessage;
+    if (last && !last.threadShare && !last.task) {
+      const message = args[0].messages.find(item => item.id === last.messageId) ?? args[3]?.find(item => item.id === last.messageId);
+      const summary = message && cloudMessageSummary(message);
+      if (summary) last.preview = notificationPreview(summary, 80);
+    }
+    return projected;
+  }
   const groupCapabilities = () => ({
     supportsListRemoval, supportsDissolve, supportsOwnerTransferLeave, supportsDissolveHide,
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
@@ -1051,22 +1090,30 @@ function createChatServer(
     if (!config.baseUrl) return Promise.reject(new Error('CHAT_ENDPOINT_UNAVAILABLE'));
     const url = new URL(`${config.baseUrl}/v1${route}`);
     if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) return Promise.reject(new Error('INVALID_CHAT_ENDPOINT'));
-    const token = getAccessToken();
-    if (!token) return Promise.reject(new Error('AUTH_REQUIRED'));
+    const botActor = supportsGroupBotProtocol && actorId && actorId !== selfId && actors.some(a => a.id === actorId && a.kind === 'bot');
+    let botBearerToken: string | undefined;
+    if (botActor && deps.botBearerToken) {
+      try { botBearerToken = deps.botBearerToken(actorId, config.baseUrl); }
+      catch { throw new Error('BOT_AUTH_UNAVAILABLE'); }
+    }
+    const token = botBearerToken === undefined ? getAccessToken() : undefined;
+    if (!token && botBearerToken === undefined) return Promise.reject(new Error('AUTH_REQUIRED'));
     const started = Date.now();
     const callSite = new Error();
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       'Content-Type': 'application/json',
       'X-Chat-Desktop': '1',
       'X-Chat-Join-Control': '1',
-      ...(actorId ? { 'X-Chat-Actor': actorId } : {}),
+      ...(actorId && token ? { 'X-Chat-Actor': actorId } : {}),
     };
     const room = /^\/conversations\/([^/?]+)/.exec(route)?.[1];
     const write = method !== 'GET';
     checkRoomAccess(write, room);
-    const body = data === undefined ? undefined : JSON.stringify(data);
-    return performChatHttpRequest({ url, method, headers, body }).then(async res => {
+    const payload = supportsGroupBotProtocol && method === 'POST'
+      ? withCloudMessageSummary(route, data, !!botActor && deps.summarizeBotReplies === true, outgoingSummary.getStore()) : data;
+    const body = payload === undefined ? undefined : JSON.stringify(payload);
+    return performChatHttpRequest({ url, method, headers, body, botBearerToken }).then(async res => {
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
       const status = res.status;
@@ -1081,7 +1128,10 @@ function createChatServer(
         throw new ChatResponseError('INVALID_CHAT_RESPONSE', status >= 400 ? status : 502, retryAt, undefined, serviceRetryAt);
       }
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
-      if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
+      if (botBearerToken !== undefined && status >= 400) {
+        throw new ChatResponseError(chatErrorDiagnostic({ code }).code, status, retryAt, undefined, serviceRetryAt);
+      }
+      if (status === 401 && token && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         checkRoomAccess(write, room);
         if (await refreshRejectedToken(token, !!gate) && current()) {
           return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard);
@@ -1435,6 +1485,7 @@ function createChatServer(
       selfId = me.actor.id;
       const groupCaps = chatGroupCapabilities(me);
       supportsMessageReaders = groupCaps.supportsMessageReaders;
+      supportsGroupBotProtocol = me.capabilities?.groupBotProtocol === 1;
       supportsExecutor = (me.capabilities as { executionExecutor?: number } | undefined)?.executionExecutor === 1;
       supportsPersonalMentionHistory = groupCaps.supportsPersonalMentionHistory;
       supportsGroupThreadIndex = groupCaps.supportsGroupThreadIndex === true;
@@ -2910,7 +2961,7 @@ function createChatServer(
     return {
       projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null, plans: [],
       round: { status: 'idle', speakers: [], canContinue: false }, ...previous,
-      ...groupProjection.summary(snapshot, false, groupCapabilities()),
+      ...groupSummary(snapshot, false, groupCapabilities()),
       ...(supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       ...groupProjection.readPosition(snapshot),
       historyRevision: live.cacheGeneration, messages, hasMoreBefore: live.messages.length >= 100,
@@ -3134,7 +3185,7 @@ function createChatServer(
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));
     const threadsReady = !!threadResult?.ready && !threadsSyncing && latestPage;
     messages.sort((a, b) => a.sequence - b.sequence);
-    const projected = groupProjection.summary(readSnapshot, direct, groupCapabilities(), mainChat);
+    const projected = groupSummary(readSnapshot, direct, groupCapabilities(), mainChat);
     let selfName: string | undefined;
     const localDeviceName = () => selfName ??= deps.deviceName?.().trim() || hostname();
     const listed = s.assistantComputers ?? ((assistantActorId || s.members.some(isAssistant)) ? [] : undefined);
@@ -3717,7 +3768,7 @@ function createChatServer(
   function inactiveRoomSummary(room: Room): BotGroupDetail {
     const committed = history()?.committedSnapshot<Snapshot>(room.id);
     if (committed) {
-      const projected = groupProjection.summary({ ...committed, room }, false, groupCapabilities());
+      const projected = groupSummary({ ...committed, room }, false, groupCapabilities());
       return {
         ...projected,
         ...(supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
@@ -4023,7 +4074,10 @@ function createChatServer(
       if (receipt) return Promise.resolve(receipt);
       const pending = pendingSends.get(key);
       if (pending) return pending;
-      const attempt = sendMessage(input, origin).then(result => {
+      const summary = input && typeof input === 'object' && 'summary' in input ? botMessageSummary(input.summary) : undefined;
+      const sent = summary ? outgoingSummary.run({ clientId: identity.data.clientId, summary }, () => sendMessage(input, origin))
+        : sendMessage(input, origin);
+      const attempt = sent.then(result => {
         if (result.ok && current()) {
           sendReceipts.set(key, result);
           if (sendReceipts.size > 128) sendReceipts.delete(sendReceipts.keys().next().value!);
