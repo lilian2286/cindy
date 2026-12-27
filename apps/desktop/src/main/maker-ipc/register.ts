@@ -351,6 +351,7 @@ import {
 } from '../im/shared/pluginImLaneRuntime.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
 import { hasPendingImSessionInput } from '../im/shared/orchestrator.js';
+import { pluginImGroupPermission, resolvePluginImGroupTurn } from './pluginImGroupTurn.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
 import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
@@ -8136,6 +8137,10 @@ export function installDesktopInteractionListener(session: {
   ) => void;
 }): void {
   installDesktopInteractionHandler(session, (req: InteractionRequest, sharedPermission) => {
+    if (req.kind === 'permission') {
+      const decision = pluginImGroupPermission(session, req);
+      if (decision) return decision;
+    }
     const agentIslandInteractionEpoch = shouldNotifyAgentIslandForSession(session.id)
       ? (getAgentIslandService()?.captureInteractionEpoch(session.id) ?? null)
       : null;
@@ -25695,10 +25700,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : undefined;
       const guestLane = botInput?.role === 'channel' && isPluginImGuestRouteKey(botInput.routeKey);
       if (admission?.restricted && !guestLane) throw new PluginTaskError('PERMISSION_DENIED', 'IM guest workspace is unavailable');
-      if (guestLane) {
+      if (guestLane && botInput.routeKey) {
         setLockStage('shared-channel-note');
         await noteSharedChannelSession(sessionId);
-        args[3] = { ...input, toolsDisabled: true };
+        args[3] = {
+          ...input,
+          ...resolvePluginImGroupTurn(botInput.botId, sessionId, botInput.routeKey, admission),
+        };
       }
       setLockStage('send-to-agent');
       const runSend = () =>

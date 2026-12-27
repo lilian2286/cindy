@@ -1,3 +1,4 @@
+import { noteFeishuGroupRuntimeStarted } from '../../../desktop/src/main/im/feishu/groupRuntime.js';
 import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
@@ -605,11 +606,12 @@ export function createHostMakerLifecycleHooks(
       await reconcileOrcaRemoteWorkerBeforePublish(session.id, createOpts, session);
       await options.orca?.started(session.id, createOpts);
     },
-    onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
+    onStartSucceeded: async (id, opts) => {
+      noteFeishuGroupRuntimeStarted(id);
       await options.companion?.started(id);
       const createOpts = opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts;
       if (createOpts.vendorOptions?.orcaRemoteWorker !== true) await options.orca?.started(id, createOpts);
-    } : undefined,
+    },
     isTransientCloseRequest: undefined,
   });
 }

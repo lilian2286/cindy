@@ -1,3 +1,4 @@
+import { normalizeExternalGroupBotSettings, type GroupBotGuestPermission } from './groupBotSettings.js';
 import type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
 import { MESSAGE_SOURCE_RELAY_LIMITS } from '@cindy/maker-shared/message-source';
 export type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
@@ -12,7 +13,7 @@ export function isBotImGroupChatId(value: unknown): value is string {
 export type BotImFeishuService = 'feishu' | 'lark';
 export type BotImFeishuAppMode = 'personal-agent' | 'enterprise-self-built';
 export type FeishuGroupWhoCanAsk = 'all' | 'trusted';
-export type FeishuGroupGuestPermission = 'chat' | 'read-only-project' | 'auto' | 'same-as-owner';
+export type FeishuGroupGuestPermission = GroupBotGuestPermission;
 
 export interface FeishuGroupBotPolicy {
   whoCanAsk: FeishuGroupWhoCanAsk;
@@ -95,14 +96,18 @@ export function normalizeFeishuGroupBotPolicy(
   const summaryEnabled = typeof r.summaryEnabled === 'boolean'
     ? r.summaryEnabled
     : fallback.summaryEnabled ?? false;
+  const settings = normalizeExternalGroupBotSettings({
+    whoCanAsk, trustedMemberIds, guestPermission, allowGuestMemory, activationMode: groupActivation,
+    projectMode: projectDir ? 'project' : 'follow', projectDir,
+  });
   return {
-    whoCanAsk,
-    trustedMemberIds,
-    guestPermission,
-    allowGuestMemory,
-    groupActivation,
+    whoCanAsk: settings.whoCanAsk,
+    trustedMemberIds: settings.trustedMemberIds,
+    guestPermission: settings.guestPermission,
+    allowGuestMemory: settings.allowGuestMemory,
+    groupActivation: settings.activationMode,
     systemPrompt,
-    projectDir,
+    projectDir: settings.projectDir,
     summaryEnabled,
   };
 }
@@ -300,7 +305,13 @@ export interface BotImPluginConnectionView {
   ownerRouteKey?: string;
 }
 
+export interface BotImPluginGroupPolicy {
+  guestPermission: 'read-only-project';
+  projectDir: string;
+}
+
 export interface BotImPluginBindInput {
+  groupPolicy?: BotImPluginGroupPolicy;
   channel: 'plugin';
   botId: string;
   pluginId: string;

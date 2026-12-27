@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_FEISHU_GROUP_BOT_POLICY } from '../../../../shared/botImConnection.js';
+import { noteFeishuGroupRuntimeStarted } from '../../feishu/groupRuntime.js';
 import { setMainLocale } from '../../../i18n.desktop';
 import path from 'node:path';
 import { activateTelegramQuestionReply } from '../../../maker-ipc/telegramQuestionReply';
@@ -372,6 +374,62 @@ it('reports pending inbound input only for the target session while a turn is in
   harnesses.get(sessionId)!.emit({ type: 'done', data: null } as AgentEvent);
   await turn;
   await vi.waitFor(() => expect(runner.hasPendingSessionInput?.(sessionId)).toBe(false));
+});
+
+it.each(['chat', 'read-only-project'] as const)('enforces %s on the active Feishu group input before either approval surface', async guestPermission => {
+  const projectDir = process.cwd();
+  const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, projectDir, guestPermission, allowGuestMemory: true,
+    whoCanAsk: 'trusted' as const, trustedMemberIds: ['member'] };
+  const userId = 'g/oc_team';
+  const scope = { channel: 'feishu' as const, chatKind: 'group' as const, chatId: 'oc_team', threadId: '',
+    botId: 'T1', laneUserId: userId, requesterIsOwner: false, triggerMessageId: 'om_1', companion: false,
+    im: {} as never, readGroupPolicy: () => policy };
+  const input = { botContextId: 'T1', userId, userMessageId: 'om_1', text: 'inspect', attachments: [] };
+  runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu', channelToolScopeFor: () => undefined }, fakeRepo, fakeCards);
+  await runner.runAgentTurn(input);
+  expect(getMaker().createSession).not.toHaveBeenCalled();
+  await runner.runAgentTurn({ ...input, channelToolScope: { ...scope, respondent: 'untrusted' } });
+  expect(getMaker().createSession).not.toHaveBeenCalled();
+  const desktop = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' } as const));
+  let listener!: InteractionResolver;
+  const create = vi.mocked(getMaker().createSession);
+  const original = create.getMockImplementation()!;
+  create.mockImplementationOnce(async options => {
+    const session = await original(options);
+    Object.assign(session, { readOnlyTools: options.readOnlyTools, workDir: options.workingDir });
+    noteFeishuGroupRuntimeStarted(session.id);
+    return session;
+  });
+  mocks.persistUserMessage.mockResolvedValueOnce({ clientId: 'input' });
+  mocks.wireSessionToIpcExternal.mockImplementationOnce((session: Session) => {
+    session.setInteractionListener = next => { if (next) listener = next; };
+    installDesktopInteractionHandler(session, desktop);
+    vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      return { accepted: true } as SessionSendResult;
+    });
+  });
+  await runner.runAgentTurn({ ...input, channelToolScope: { ...scope, respondent: 'member' } });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    permissionMode: 'ask', makerMemoryEnabled: false, extraDirs: [], writableDirs: [],
+    ...(guestPermission === 'read-only-project' ? { readOnlyTools: true, workingDir: projectDir } : {}),
+  }));
+  const h = harnesses.get(sessionIdFor('T1', userId))!;
+  expect(h.send.mock.calls[0][1].toolsDisabled === true).toBe(guestPermission === 'chat');
+  const ask = (toolName: string, args: Record<string, string>) =>
+    listener({ kind: 'permission', requestId: toolName, toolName, input: args } as InteractionRequest);
+  const safe = guestPermission === 'chat' ? 'deny' : 'allow';
+  await expect(ask('Read', { file_path: 'package.json' })).resolves.toMatchObject({ behavior: safe });
+  await expect(ask('Read', { file_path: '../../package.json' })).resolves.toMatchObject({ behavior: 'deny' });
+  await expect(ask('Write', { file_path: 'package.json' })).resolves.toMatchObject({ behavior: 'deny' });
+  await expect(ask('memory_search', { query: 'x', scope: 'project' })).resolves.toMatchObject({ behavior: safe });
+  await expect(ask('memory_search', { query: 'x' })).resolves.toMatchObject({ behavior: 'deny' });
+  policy.allowGuestMemory = false;
+  await expect(ask('Read', { file_path: 'package.json' })).resolves.toMatchObject({ behavior: 'deny' });
+  expect(desktop).not.toHaveBeenCalled();
+  expect(fakeCards.buildPermissionCard).not.toHaveBeenCalled();
+  h.emit({ type: 'done', data: null } as AgentEvent);
 });
 
 const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>

@@ -83,7 +83,8 @@ type RouteRegistration =
   | {
       route: InteractionRoute & { interactionSurface: 'channel-card' | 'headless' };
       handle: InteractionHandler;
-      permissionGuard?: (request: Extract<InteractionRequest, { kind: 'permission' }>) => InteractionDecision | null;
+      permissionGuard?: (request: Extract<InteractionRequest, { kind: 'permission' }>) =>
+        InteractionDecision | null | Promise<InteractionDecision | null>;
       onCancel?: (requestId: string, decision: InteractionDecision) => boolean | void;
     };
 
@@ -279,8 +280,10 @@ class SessionInteractionRouter {
     }
     if (request.kind === 'permission' && active?.route.interactionSurface !== 'desktop' && active && 'permissionGuard' in active) {
       try {
-        const blocked = active.permissionGuard?.(request);
-        if (blocked) return blocked;
+        const guard = active.permissionGuard?.(request);
+        const decision = guard instanceof Promise ? await guard : guard;
+        if (this.activeRoute !== active || signal?.aborted) return safeDecision(request, 'interaction_route_released');
+        if (decision) return decision;
       } catch {
         return safeDecision(request, 'interaction_handler_failed');
       }

@@ -93,10 +93,16 @@ function discordAccessFields(prefix: string) {
   };
 }
 
+const feishuGroupPolicyFields = {
+  whoCanAsk: required, trustedMemberIds: required, guestPermission: required, allowGuestMemory: required,
+  groupActivation: required, systemPrompt: optional, projectDir: optional, summaryEnabled: optional,
+} satisfies ResultFields<NonNullable<BotImConnectionGroup['policy']>>;
+
 function connectionViewFields(prefix: string) {
   return {
     [prefix]: {
       id: required, botId: required, channel: required, createdAt: required, service: optional,
+      feishuAppMode: optional, feishuGroupPolicies: optional,
       botContextId: required, groupActivation: optional, iMessageGroupRoutes: optional,
       discordChannelAccess: optional, feishuReply: optional, archivedTaskRows: optional,
       archivedTaskActivity: optional, health: optional, status: required, identity: required,
@@ -106,6 +112,7 @@ function connectionViewFields(prefix: string) {
     } satisfies ResultFields<NonNullable<BotImConnectionView['iMessageGroupRoutes']>[string]>,
     ...discordAccessFields(prefix + '.discordChannelAccess'),
     [prefix + '.feishuReply']: feishuReplyFields,
+    [prefix + '.feishuGroupPolicies[*]']: feishuGroupPolicyFields,
     [prefix + '.archivedTaskActivity[*]']: {
       messageId: required, generation: required,
     } satisfies ResultFields<BotImTaskArchiveActivity>,
@@ -165,7 +172,10 @@ const discordChannelsFields = {
 
 const connectionGroupsFields = {
   result: { connectionId: required, groups: required } satisfies ResultFields<BotImConnectionGroupsPayload>,
-  'result.groups[]': { chatId: required, chatName: required, activation: required } satisfies ResultFields<BotImConnectionGroup>,
+  'result.groups[]': {
+    chatId: required, chatName: required, activation: required, avatarUrl: optional, policy: optional,
+  } satisfies ResultFields<BotImConnectionGroup>,
+  'result.groups[].policy': feishuGroupPolicyFields,
 } as const;
 
 const feishuRegistrationBeginFields = {

@@ -12,6 +12,16 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
   return q;
 } }, tx: async (_name: string, payload: { snapshot: { resolvedJson: string } }) => { state.snapshots.push(payload.snapshot); } }) }));
 
+import { handlePluginTaskRequest } from '../../cindy-brain/taskSlot.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
+import * as store from '../../im/shared/pluginImConnectionStoreCore.js';
+import { pluginImStorageRoute, readPluginImGroupPolicy } from '../pluginImTaskAdmissionCore.js';
+import { PLUGIN_GROUP_RUNTIME, pluginImGroupPermission, resolvePluginImGroupTurn } from '../pluginImGroupTurn.js';
+import { evaluateChannelGroupToolCall } from '../../im/shared/channelToolPolicy.js';
+import { adaptPluginImGroupToExecutionSubject } from '@cindy/maker-shared/execution-policy';
+import { createFeishuGroupRuntime, noteFeishuGroupRuntimeStarted, readChannelGroupPolicy } from '../../im/feishu/groupRuntime.js';
+import { resolveFeishuGroupTurn } from '../../im/feishu/permissionPolicy.js';
+import { DEFAULT_FEISHU_GROUP_BOT_POLICY } from '../../../shared/botImConnection.js';
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
 import { prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
 import { MemoryStorage, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
@@ -39,6 +49,93 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
+  it('hydrates the Feishu persona only for the verified group session and project', async () => {
+    const projectDir = process.cwd();
+    const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, whoCanAsk: 'trusted' as const, trustedMemberIds: ['member'],
+      allowGuestMemory: true, projectDir };
+    const turn = resolveFeishuGroupTurn({ policy, senderId: 'member', sessionId: 'lane', isOwner: false });
+    const route = 'im:feishu:app:g:oc_team';
+    const opts: MakerSessionCreateOpts = { id: 'lane', agentKind: 'pi', model: 'm', workingDir: '/private' };
+    seed('channel', route, { memory: true });
+    await createFeishuGroupRuntime({
+      sessionId: 'lane', companionId: 'bot', policy, turn,
+      scope: { channel: 'feishu', chatKind: 'group', botId: 'app', chatId: 'oc_team', respondent: 'member',
+        threadId: '', laneUserId: 'g/oc_team', triggerMessageId: 'trigger', companion: true, requesterIsOwner: false, im: {} as never },
+    }, async () => {
+      expect(readChannelGroupPolicy('bot', 'other', route)).toBeNull();
+      await hydrateBotProfileRuntime(opts, { readChannelGroupPolicy,
+        readProfileFolder: async () => ({ homeDir: '/private', systemPromptOverride: '', coreMemorySummary: 'shared summary' }),
+      }, { persistSnapshot: false });
+      noteFeishuGroupRuntimeStarted('lane');
+      return { id: 'lane', workDir: opts.workingDir, readOnlyTools: opts.readOnlyTools } as import('@cindy/maker-core').Session;
+    });
+    expect(readChannelGroupPolicy('bot', 'lane', route)).toBeNull();
+    expect(opts.botProfilePrompt).toBe(SOUL.trim());
+    expect(prompt(opts)).toContain('老搭档');
+    expect(prompt(opts)).toContain('shared summary');
+    expect(opts.makerMemoryEnabled).toBe(false);
+  });
+
+  it.each(['legacy', 'grant-only', 'read-only-project'])('runs a %s plugin group send with isolated companion identity', async mode => {
+    const projectDir = process.cwd();
+    const lane = { botId: 'bot', sessionId: 'lane', routeKey: 'room', chatType: 'group', target: 'channel',
+      title: 'Room', isOwnerLane: false, revision: 1 } as const;
+    const binding: store.PluginImBinding = {
+      id: '0123456789ab', botId: 'bot', pluginId: 'p', name: 'test', active: true, generation: 'g',
+      status: { kind: 'idle' }, lanes: [lane],
+      ...(mode === 'legacy' ? {} : { allowGroupPluginTools: true }),
+      ...(mode === 'read-only-project' ? { groupPolicy: { guestPermission: 'read-only-project', projectDir } } : {}),
+    };
+    const bindings = vi.spyOn(store, 'readPluginImBindings').mockReturnValue([binding]);
+    const route = pluginImStorageRoute(binding, lane);
+    const admission = { botId: 'bot', bindingId: binding.id, generation: 'g', target: lane.target, routeKey: 'room', restricted: true };
+    const ghost = { enabled: true, taskCapabilityApproved: true, approval: { state: 'approved', revision: 'r' },
+      manifest: { agent: { tasks: true } } } as InstalledGhost;
+    const opts: MakerSessionCreateOpts = { id: 'lane', agentKind: 'pi', model: 'm', workingDir: '/isolated' };
+    const handler = vi.fn(async () => {
+      seed('channel', route);
+      await hydrateBotProfileRuntime(opts, { readPluginImGroupPolicy }, { persistSnapshot: false });
+      return { runId: 'run', status: 'queued' };
+    });
+    try {
+      const send = { type: 'tasks-request', kind: 'send', taskId: 'lane', text: 'inspect', expectedRevision: 1,
+        requestKey: 'msg', lane: { botId: 'bot', routeKey: 'room' } };
+      const deps = { getGhost: () => ghost, isCurrent: () => true, handler };
+      await expect(handlePluginTaskRequest('p', { ...send, allowGroupPluginTools: true }, deps)).resolves.toMatchObject({ ok: false });
+      await expect(handlePluginTaskRequest('p', send, deps)).resolves.toMatchObject({ ok: true });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(opts.botProfilePrompt).toBe(SOUL.trim());
+      expect(prompt(opts)).toContain('老搭档');
+      expect(opts.makerMemoryEnabled).toBe(false);
+      const decision = resolvePluginImGroupTurn('bot', 'lane', route, admission);
+      const enabled = mode === 'read-only-project';
+      expect(decision.toolsDisabled === true).toBe(!enabled);
+      const settings = readPluginImGroupPolicy('bot', 'lane', route);
+      const subject = adaptPluginImGroupToExecutionSubject({ settings, allowGroupPluginTools: settings?.allowGroupPluginTools });
+      await expect(evaluateChannelGroupToolCall(subject, 'Read', { file_path: 'package.json' })).resolves.toBe(enabled ? 'allow' : 'deny');
+      await expect(evaluateChannelGroupToolCall(subject, 'Write', { file_path: 'package.json' })).resolves.toBe('deny');
+      if (enabled) {
+        expect(resolvePluginImGroupTurn('bot', 'lane', route, { ...admission, routeKey: 'other' })).toEqual({ toolsDisabled: true });
+        const check = decision[PLUGIN_GROUP_RUNTIME]!;
+        expect(check({ workDir: opts.workingDir, readOnlyTools: opts.readOnlyTools })).toBe(true);
+        expect(check({ workDir: opts.workingDir })).toBe(false);
+        const live = { workDir: projectDir, readOnlyTools: true, getTurnGeneration: () => 1 };
+        expect(check(live, true)).toBe(true);
+        const permission = (toolName: string) => pluginImGroupPermission(live, {
+          kind: 'permission', requestId: toolName, toolName, input: { file_path: 'package.json' },
+        });
+        await expect(permission('Read')).resolves.toMatchObject({ behavior: 'allow' });
+        await expect(permission('Write')).resolves.toMatchObject({ behavior: 'deny' });
+        binding.generation = 'revoked';
+        await expect(permission('Read')).resolves.toMatchObject({ behavior: 'deny' });
+        expect(check({ workDir: projectDir, readOnlyTools: true })).toBe(false);
+        expect(resolvePluginImGroupTurn('bot', 'lane', route, admission)).toEqual({ toolsDisabled: true });
+      }
+    } finally {
+      bindings.mockRestore();
+    }
+  });
+
   it('changes the runtime epoch when the bound group project or tier changes', async () => {
     let previous: { resolvedJson: string } | undefined;
     const run = async (dir: string, guestPermission: 'auto' | 'same-as-owner') => {

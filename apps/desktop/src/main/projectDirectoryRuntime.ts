@@ -144,7 +144,7 @@ export async function prepareClaudeWorkerProjectDirectories(sessionId: string, s
 }
 
 export async function applyProjectDirectoriesForTurn(session: Session, start?: Readonly<CreateSessionOptions>): Promise<void> {
-  if (session.imProjectQuery && !session.imProjectQuery.snapshot?.activated) return;
+  if (session.readOnlyTools || (session.imProjectQuery && !session.imProjectQuery.snapshot?.activated)) return;
   const startOwner = start && inheritedStartOwners.get(start);
   if (startOwner !== undefined && (startOwner !== getDataOwnerLifetime() || isAppSessionBoundaryPending()))
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');

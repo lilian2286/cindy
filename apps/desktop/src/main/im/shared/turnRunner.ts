@@ -22,10 +22,11 @@ import {
   readImChatSettings,
 } from './chatSettingsStore.js';
 import {
-  isNonStallingFeishuGroupTier,
+  resolveFeishuGroupTurn,
   resolveFeishuGroupExecutionHandoff,
 } from '../feishu/permissionPolicy.js';
-import type { FeishuGroupBotPolicy } from '../../../shared/botImConnection';
+import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../shared/botImConnection';
+import { createFeishuGroupRuntime, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
 import { imChatSource } from './chatSources.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
@@ -138,7 +139,7 @@ import {
   type InteractionRouteLease,
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
-import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
+import { evaluateScopedGroupToolCall, beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import {
   buildPlanReconcileNote,
@@ -276,6 +277,7 @@ export function evaluateFeishuGroupPermissionInteraction(input: {
   userId: string;
   requesterIsOwner: boolean;
   policy?: FeishuGroupBotPolicy;
+  senderId?: string;
   toolName?: string;
 }): { block: false } | { block: true; reason: string } {
   if (input.channel !== 'feishu') return { block: false };
@@ -286,8 +288,9 @@ export function evaluateFeishuGroupPermissionInteraction(input: {
     chatId: lane.chatId,
     isOwner: false,
     policy: input.policy,
+    senderId: input.senderId,
   });
-  if (!isNonStallingFeishuGroupTier(handoff.tier) && handoff.allowOwnerDmApprovalCard) {
+  if (handoff.allowOwnerDmApprovalCard) {
     return { block: false };
   }
   return {
@@ -408,6 +411,7 @@ interface QueuedSend {
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
+  groupRuntime?: FeishuGroupRuntime;
   userMessage: UserMessage;
   rowId: string;
   text: string;
@@ -1144,7 +1148,8 @@ export function createTurnRunner(
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const account = captureImAccountGeneration();
     const guestCapped = isPersonalGuest(args);
-    if (guestCapped && !args.turnPermissionPolicy) {
+    const scopedFeishuGroup = args.channelToolScope?.channel === 'feishu' && args.channelToolScope.chatKind === 'group';
+    if (guestCapped && !args.turnPermissionPolicy && !scopedFeishuGroup) {
       log.warn(`dropped group member turn without a permission policy channel=${channel}`);
       await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
       return { kind: 'rejected', reason: 'guest_policy_missing' };
@@ -1191,6 +1196,38 @@ export function createTurnRunner(
         return { kind: 'busy', reason: 'guest_queue_full' };
       }
     }
+    const feishuScope = args.channelToolScope;
+    const feishuLane = channel === 'feishu' ? decodeFeishuLaneUserId(userId) : null;
+    const legacyPolicyOnly = !adapter.channelToolScopeFor && !feishuScope && args.turnPermissionPolicy;
+    if (feishuLane && !args.notificationSessionId && !legacyPolicyOnly
+      && !resolveTurnRequesterIsOwner(args.requesterIsOwner, feishuScope)
+      && (feishuScope?.channel !== 'feishu' || feishuScope.chatKind !== 'group' || feishuScope.botId !== botContextId
+        || feishuScope.chatId !== feishuLane.chatId || feishuScope.threadId !== (feishuLane.threadId ?? ''))) {
+      await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+      return { kind: 'rejected', reason: 'group_scope_missing' };
+    }
+    let groupRuntime: FeishuGroupRuntime | undefined;
+    if (feishuScope?.channel === 'feishu' && feishuScope.chatKind === 'group'
+      && !resolveTurnRequesterIsOwner(args.requesterIsOwner, feishuScope)) {
+      const readPolicy = () => feishuScope.readGroupPolicy?.() ?? resolveFeishuGroupPolicyForLane(userId, botContextId)
+        ?? DEFAULT_FEISHU_GROUP_BOT_POLICY;
+      const policy = readPolicy();
+      const snapshot = JSON.stringify(policy);
+      const turn = resolveFeishuGroupTurn({
+        policy, senderId: feishuScope.respondent, isOwner: false, sessionId: target.row.id,
+        taskId: userMessageId, taskPermissionMode: target.row.permissionMode, guestCapped,
+        projectDir: target.row.workspaceKind === 'project' ? target.row.workingDir : undefined,
+      });
+      if (!turn.admitted) {
+        await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+        return { kind: 'rejected', reason: 'group_member_not_admitted' };
+      }
+      const scope = { ...feishuScope, requesterIsOwner: false, groupSubject: turn.subject, assertCurrent: () => {
+        feishuScope.assertCurrent?.();
+        if (JSON.stringify(readPolicy()) !== snapshot) throw new Error('IM group policy changed');
+      } };
+      groupRuntime = { sessionId: target.row.id, companionId: target.botOwned?.botId, policy, turn, scope };
+    }
     const coldCompanion = target.botOwned && !sessionStates.has(target.row.id)
       && !wiringInFlight.has(target.row.id) && !getMaker().getSession(target.row.id);
     const turnHasImages = attachments.some((att) => att.kind === 'image');
@@ -1232,6 +1269,8 @@ export function createTurnRunner(
     };
     let preWireSourceSwitchNotice: string | null = null;
     if (coldCompanion && deps.companion?.prepareSend) {
+      const prepareSend = deps.companion.prepareSend;
+      const prepare = () => withFeishuGroupPreparation(groupRuntime, () => prepareSend(id));
       if (!isCurrent()) return rejectCancelled();
       preWireTurns.add(preWireTurn);
       let blocked: string | null = null;
@@ -1242,7 +1281,7 @@ export function createTurnRunner(
           coldWiringVendorOptions.set(target.row.id, adapter.buildVendorOptions(userId, target.scopeKey));
         }
         try {
-          blocked = await deps.companion.prepareSend(target.row.id);
+          blocked = await prepare();
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
           const recovery = await tryColdPreDispatchRecovery(target.row.id, err, {
@@ -1256,7 +1295,7 @@ export function createTurnRunner(
             blocked = null;
           } else if (recovery.kind === 'account-switched') {
             try {
-              blocked = await deps.companion.prepareSend(target.row.id);
+              blocked = await prepare();
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
               const botFallbackRecovery = await tryColdPreDispatchRecovery(target.row.id, retryErr, {
@@ -1373,6 +1412,7 @@ export function createTurnRunner(
       return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
         checkNew,
         row: refreshed,
+        groupRuntime,
         sourceSwitchNotice: preWireSourceSwitchNotice,
         release: releaseOnce,
         reacquire: () => acquirePreWireLock(false),
@@ -1391,6 +1431,7 @@ export function createTurnRunner(
     preWire: {
       checkNew?: () => void;
       row?: ImSessionRow;
+      groupRuntime?: FeishuGroupRuntime;
       sourceSwitchNotice?: string | null;
       release(): void;
       reacquire(): Promise<void>;
@@ -1407,6 +1448,7 @@ export function createTurnRunner(
     let activeRow = preWire.row ?? row;
     let routeRow = effectiveRuntimeAuthRow(activeRow);
     let authenticatedRoute = target.authChecked ? routeOfRow(routeRow) : undefined;
+    const { groupRuntime } = preWire;
     const coldCompanion = target.botOwned && (!!cold || (!sessionStates.has(row.id)
       && !wiringInFlight.has(row.id) && !getMaker().getSession(row.id)));
     const allowedFileRoots = resolveTurnFileRoots(row.workingDir, row.remoteHostId);
@@ -1714,7 +1756,7 @@ export function createTurnRunner(
     while (true) {
       if (!preWire.isCurrent()) return abortBeforeWiring(turn);
       try {
-        state = await ensureSessionWired(wireTarget, userId);
+        state = await ensureSessionWired(wireTarget, userId, groupRuntime);
         break;
       } catch (err) {
         if (!preWire.isCurrent()) return abortBeforeWiring(turn);
@@ -1816,7 +1858,6 @@ export function createTurnRunner(
     );
     turn.requesterIsOwner = effectiveRequesterIsOwner;
     turn.botContextId = botContextId;
-    const feishuGroupPolicy = resolveFeishuGroupPolicyForLane(userId, botContextId);
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
@@ -1845,14 +1886,9 @@ export function createTurnRunner(
               args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange,
           }
         : {}),
-      ...(args.turnPermissionPolicy && !effectiveRequesterIsOwner
-        ? {
-            turnPermissionPolicy:
-              feishuGroupPolicy?.allowGuestMemory === true
-                ? args.turnPermissionPolicy
-                : withGuestMemoryConfirmation(args.turnPermissionPolicy),
-          }
-        : {}),
+      ...(groupRuntime ? { turnPermissionPolicy: groupRuntime.turn.sendOptions.turnPermissionPolicy }
+        : args.turnPermissionPolicy && !effectiveRequesterIsOwner
+          ? { turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy) } : {}),
       ...(effectiveRequesterIsOwner ? { requesterIsOwner: true } : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(companionChatId && target.botOwned ? {
@@ -1861,7 +1897,8 @@ export function createTurnRunner(
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
       ...(args.protectedContent === true ? { protectedContent: true } : {}),
       ...(args.groupHistoryAccess ? { groupHistoryAccess: args.groupHistoryAccess } : {}),
-      ...(args.channelToolScope ? { channelToolScope: args.channelToolScope } : {}),
+      ...(groupRuntime ? { groupRuntime, channelToolScope: groupRuntime.scope }
+        : args.channelToolScope ? { channelToolScope: args.channelToolScope } : {}),
       ...(args.prePersistedUserMessage
         ? { prePersistedUserMessage: args.prePersistedUserMessage }
         : {}),
@@ -2113,21 +2150,32 @@ export function createTurnRunner(
     item: QueuedSend,
     policy: TurnPermissionPolicy | undefined,
   ): Parameters<typeof beginTemporaryImPermission>[3] {
-    if (!item.companionGroup || !isImChatSettingsChannel(channel)) return;
+    const group = item.groupRuntime;
+    const effective = group?.turn.effectivePermissionMode;
+    const groupModeLimit = effective === 'ask' || effective === 'auto' ? effective : undefined;
+    if (!item.companionGroup || !isImChatSettingsChannel(channel)) {
+      if (!group) return;
+      return { mode: groupModeLimit, enforceTurnPolicy: Boolean(policy), isCurrent: () => {
+        group.scope.assertCurrent?.();
+        return true;
+      } };
+    }
     const { botId, companionId, chatId } = item.companionGroup;
     const groupChannel = channel;
     const memberBotId = imChatMemberSettingsBotId(groupChannel, botId);
     const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
     const groupMode = () => {
+      if (groupModeLimit === 'ask') return groupModeLimit;
       const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
       if (configured === 'ask' || configured === 'auto') return configured;
-      return item.guestCapped ? 'auto' : undefined;
+      return groupModeLimit ?? (item.guestCapped ? 'auto' : undefined);
     };
     const mode = groupMode();
     return {
       mode,
       enforceTurnPolicy: Boolean(policy),
       isCurrent: () => {
+        group?.scope.assertCurrent?.();
         const current = im.getStatus();
         if (current.kind !== 'connected' || (adapter.getBotContextId?.() ?? current.appId) !== botId ||
             companionId !== companionBotIdFor(botId, userId) || mode !== groupMode() ||
@@ -2136,6 +2184,37 @@ export function createTurnRunner(
           imChatMembersAllowed(groupChannel, memberBotId, chatId));
       },
     };
+  }
+
+  function groupSessionOptions(group?: FeishuGroupRuntime) {
+    if (!group) return {};
+    return {
+      ...group.turn.sessionOptions,
+      permissionMode: group.turn.effectivePermissionMode as PermissionMode,
+      resumeSessionId: undefined,
+    };
+  }
+
+  async function prepareGroupDispatch(
+    state: SessionState, userId: string, item: QueuedSend,
+  ): Promise<{ toolsDisabled?: boolean; turnPermissionPolicy?: TurnPermissionPolicy }> {
+    const group = item.groupRuntime;
+    group?.scope.assertCurrent?.();
+    if (!matchesFeishuGroupRuntime(state.makerSession, group)) {
+      await refreshSessionAfterPendingAgentSwitch(state, item.rowId, userId, {
+        forceRebuildSession: state.makerSession, group,
+      });
+      if (!matchesFeishuGroupRuntime(state.makerSession, group)) throw new Error('IM group runtime unavailable');
+    }
+    if (group) return group.turn.sendOptions;
+    if (channel === 'feishu' && !item.requesterIsOwner && !item.turn.notificationReply && decodeFeishuLaneUserId(userId)) {
+      const policy = resolveFeishuGroupPolicyForLane(userId, item.turn.botContextId) ?? DEFAULT_FEISHU_GROUP_BOT_POLICY;
+      const fallback = resolveFeishuGroupTurn({ policy: { ...policy, guestPermission: 'chat' }, isOwner: false });
+      if (!fallback.admitted) throw new Error('IM group member not admitted');
+      return { ...fallback.sendOptions, turnPermissionPolicy: await resolveEffectiveTurnPolicy(item) };
+    }
+    const turnPermissionPolicy = await resolveEffectiveTurnPolicy(item);
+    return turnPermissionPolicy ? { turnPermissionPolicy } : {};
   }
 
   async function resolveEffectiveTurnPolicy(
@@ -2248,7 +2327,7 @@ export function createTurnRunner(
       ));
       const idx = state.queue.indexOf(item.turn);
       if (idx >= 0) state.queue.splice(idx, 1);
-      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true, group: item.groupRuntime });
       return true;
     };
     const permissionWait = new AbortController();
@@ -2259,11 +2338,13 @@ export function createTurnRunner(
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
       }
       if (state.botLane && deps.companion?.prepareSend) {
+        const prepareSend = deps.companion.prepareSend;
+        const prepare = () => withFeishuGroupPreparation(item.groupRuntime, () => prepareSend(rowId, permissionWait.signal));
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
-            blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
+            blocked = await prepare();
           } finally {
             expectedSessionCloses.delete(rowId);
           }
@@ -2273,7 +2354,7 @@ export function createTurnRunner(
             );
           }
         } else {
-          blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
+          blocked = await prepare();
         }
         if (blocked) {
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -2326,20 +2407,10 @@ export function createTurnRunner(
             'SESSION_CLOSED', `session ${rowId} closed while refreshing deferred agent switch`,
           );
         }
-        await refreshSessionAfterPendingAgentSwitch(
-          state,
-          rowId,
-          userId,
-          state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : undefined,
-        );
-      } else {
-        await refreshSessionAfterPendingAgentSwitch(
-          state,
-          rowId,
-          userId,
-          state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : undefined,
-        );
       }
+      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, {
+        allowRebuildOnClosed: state.runtimeClosedDuringRetry, group: item.groupRuntime,
+      });
       if (sessionStates.get(rowId) !== state) {
         throw createSessionUnavailableError(
           'SESSION_CLOSED', `session ${rowId} closed while preparing the runtime for send`,
@@ -2426,9 +2497,6 @@ export function createTurnRunner(
           )
         : withPlanReconcile;
 
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
-
-
       if (item.turn.terminalKind === 'aborted') {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
@@ -2460,7 +2528,7 @@ export function createTurnRunner(
           err instanceof Error ? err.message : String(err));
       }
       if (driftRecycled) {
-        await refreshSessionAfterPendingAgentSwitch(state, state.makerSession.id, userId);
+        await refreshSessionAfterPendingAgentSwitch(state, state.makerSession.id, userId, { group: item.groupRuntime });
         log.info('im send: project resources drifted, recycled runtime before dispatch');
       }
       if (sharedSessionCarriesAccountIndex(state.makerSession.id)) {
@@ -2479,7 +2547,7 @@ export function createTurnRunner(
         if (!indexRecycled) {
           throw new SharedMemoryScrubBlockedError();
         }
-        await refreshSessionAfterPendingAgentSwitch(state, previousSession.id, userId);
+        await refreshSessionAfterPendingAgentSwitch(state, previousSession.id, userId, { group: item.groupRuntime });
         if (state.makerSession === previousSession) {
           throw new SharedMemoryScrubBlockedError();
         }
@@ -2507,6 +2575,8 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'aborted' };
       }
 
+      const groupSend = await prepareGroupDispatch(state, userId, item);
+      const effectiveTurnPolicy = groupSend.turnPermissionPolicy;
       const autoReviewSend = buildImAutoReviewSendOptions(
         rowId,
         state.makerSession,
@@ -2523,7 +2593,7 @@ export function createTurnRunner(
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
         ...autoReviewSend.sendOptions,
-        ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
+        ...groupSend,
         afterTurnReserved: async () => {
           const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
           if (!effectiveTurnPolicy && !limit) return;
@@ -2534,6 +2604,7 @@ export function createTurnRunner(
           }, limit);
         },
         beforeProviderStart: async () => {
+          item.groupRuntime?.scope.assertCurrent?.();
           const noticeSession = state.makerSession;
           const noticeScope = item.turn.scopeKey;
           bindRuntimeRecoveryNotice(noticeSession, async (text) => {
@@ -2581,7 +2652,7 @@ export function createTurnRunner(
           const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
+              item.groupRuntime?.turn.subject ?? adaptImBotToExecutionSubject({
                 channel: channel as ImBotAdapterChannel,
                 isOwner: resolveLiveTurnRequesterIsOwner(item),
                 chatKind: item.channelToolScope?.chatKind ?? 'group',
@@ -2637,6 +2708,7 @@ export function createTurnRunner(
                     shouldHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
+                    if (item.groupRuntime) return scopedPermission(rowId, request, item);
                     if (!shouldHardDenyDestructive()) return null;
                     const guard = checkChannelDestructiveToolCall(
                       request.toolName,
@@ -2920,7 +2992,7 @@ export function createTurnRunner(
             item.turn.releaseHeadlessSetupTurn = null;
             const idx = state.queue.indexOf(item.turn);
             if (idx >= 0) state.queue.splice(idx, 1);
-            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true, group: item.groupRuntime });
             return await dispatchQueuedSend(state, userId, item);
           }
         }
@@ -3016,7 +3088,7 @@ export function createTurnRunner(
     state: SessionState,
     sessionId: string,
     userId: string,
-    options?: { forceRefresh?: boolean; forceRebuildSession?: MakerSession; allowRebuildOnClosed?: boolean },
+    options?: { forceRefresh?: boolean; forceRebuildSession?: MakerSession; allowRebuildOnClosed?: boolean; group?: FeishuGroupRuntime },
   ): Promise<void> {
     const preparation = prepareSessionRuntime(state, sessionId, userId, options);
     runtimePreparations.set(sessionId, preparation);
@@ -3031,7 +3103,7 @@ export function createTurnRunner(
     state: SessionState,
     sessionId: string,
     userId: string,
-    options?: { forceRefresh?: boolean; forceRebuildSession?: MakerSession; allowRebuildOnClosed?: boolean },
+    options?: { forceRefresh?: boolean; forceRebuildSession?: MakerSession; allowRebuildOnClosed?: boolean; group?: FeishuGroupRuntime },
   ): Promise<void> {
     const maker = getMaker();
     const liveBeforeCheck = maker.getSession(sessionId);
@@ -3092,10 +3164,11 @@ export function createTurnRunner(
         setSessionFastMode(sessionId, startOverride.fastMode ?? row.fastMode ?? false);
       }
       rebuildingRuntimeCloses.add(current ?? previous);
-      current = await runtime.createSession({
+      const workingDir = row.workingDir;
+      current = await createFeishuGroupRuntime(options?.group, () => runtime.createSession({
         id: sessionId,
         agentKind,
-        workingDir: row.workingDir,
+        workingDir,
         model: row.model,
         ...(row.effort ? { effort: row.effort } : {}),
         permissionMode: row.permissionMode,
@@ -3108,7 +3181,8 @@ export function createTurnRunner(
         vendorOptions: ownsChannelOutput(state)
           ? adapter.buildVendorOptions(userId, state.scopeKey)
           : undefined,
-      });
+        ...groupSessionOptions(options?.group),
+      }));
       const [latest] = await getDbClient().drizzle.select().from(sessionsTable)
         .where(eq(sessionsTable.id, sessionId)).limit(1);
       if (!latest || latest.status === 'archived' || latest.status === 'deleted') {
@@ -3349,7 +3423,7 @@ export function createTurnRunner(
     return session.hasStartedClosing() ? 'closing' : null;
   }
 
-  async function ensureSessionWired(target: RouteTarget, userId: string): Promise<SessionState> {
+  async function ensureSessionWired(target: RouteTarget, userId: string, group?: FeishuGroupRuntime): Promise<SessionState> {
     const existing = sessionStates.get(target.row.id);
     if (existing) {
       if (existing.detachDrainPromise) {
@@ -3359,7 +3433,7 @@ export function createTurnRunner(
             'SESSION_CLOSING', `session wiring cancelled during cleanup: ${target.row.id}`,
           );
         }
-        return ensureSessionWired(target, userId);
+        return ensureSessionWired(target, userId, group);
       }
       if (target.attached && !existing.attached) {
         existing.attached = true;
@@ -3381,14 +3455,14 @@ export function createTurnRunner(
       await preparation.catch(() => {});
       const latest = await repo.peekSessionById(target.row.id);
       if (!latest) throw createSessionUnavailableError('SESSION_CLOSED', `session ${target.row.id} unavailable after runtime preparation`);
-      return ensureSessionWired({ ...target, row: latest }, userId);
+      return ensureSessionWired({ ...target, row: latest }, userId, group);
     }
     const inFlight = wiringInFlight.get(target.row.id);
     if (inFlight) return inFlight;
 
     const promise = (async () => {
       try {
-        return await wireSessionInternal(target, userId);
+        return await wireSessionInternal(target, userId, group);
       } finally {
         wiringInFlight.delete(target.row.id);
       }
@@ -3482,7 +3556,7 @@ export function createTurnRunner(
     };
   }
 
-  async function wireSessionInternal(target: RouteTarget, userId: string): Promise<SessionState> {
+  async function wireSessionInternal(target: RouteTarget, userId: string, group?: FeishuGroupRuntime): Promise<SessionState> {
     const { row, attached } = target;
     const preserveSessionConfig =
       attached || target.notificationReply === true || target.botOwned !== undefined;
@@ -3504,7 +3578,7 @@ export function createTurnRunner(
     recordImStartupSuccess(row.id, 'im.wire.before-create-session');
     let makerSession: MakerSession;
     try {
-      makerSession = await runtime.createSession({
+      makerSession = await createFeishuGroupRuntime(group, () => runtime.createSession({
         id: row.id,
         agentKind: row.agentKind,
         workingDir: row.workingDir,
@@ -3519,7 +3593,8 @@ export function createTurnRunner(
         title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
         vendorOptions,
         resumeSessionId: row.sdkSessionId ?? undefined,
-      });
+        ...groupSessionOptions(group),
+      }));
       recordImStartupSuccess(row.id, 'im.wire.create-session');
     } catch (error) {
       recordImStartupFailure(row.id, 'im.wire.create-session', error);
@@ -3573,6 +3648,30 @@ export function createTurnRunner(
     return state;
   }
 
+  async function scopedPermission(
+    sessionId: string,
+    request: Extract<InteractionRequest, { kind: 'permission' }>,
+    expected?: QueuedSend,
+  ): Promise<InteractionDecision | null> {
+    const state = sessionStates.get(sessionId);
+    const item = state?.queue[0]?.overloadRetryItem;
+    if (expected && item !== expected) return { kind: 'permission', behavior: 'deny', reason: 'Group turn expired' };
+    const group = item?.groupRuntime;
+    if (!group || !state) return null;
+    const decision = await evaluateScopedGroupToolCall({
+      sessionId, sessionInstanceId: state.makerSession.instanceId,
+      inputClientId: item.prePersistedUserMessage?.clientId ?? group.scope.inputClientId ?? '',
+      toolName: request.toolName, input: request.input,
+    });
+    if (decision === 'defer') {
+      if (!shouldHardDenyChannelDestructive(group.turn.subject)) return null;
+      const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+      if (!guard.destructive) return null;
+    }
+    return decision === 'allow' ? { kind: 'permission', behavior: 'allow', updatedInput: request.input }
+      : { kind: 'permission', behavior: 'deny', reason: 'Group tool access denied' };
+  }
+
   async function publishMigratedInteraction(
     entry: {
       sharedPermission?: SharedPermission;
@@ -3585,6 +3684,14 @@ export function createTurnRunner(
     scopeKey?: string,
   ): Promise<void> {
     const { request: req, resolve } = entry;
+    if (req.kind === 'permission') {
+      const decision = await scopedPermission(localSessionId, req);
+      if (decision) {
+        if (entry.sharedPermission) entry.sharedPermission.decide(decision);
+        else resolve(decision);
+        return;
+      }
+    }
     if (entry.sharedPermission) {
       const decision = await handleInteractionFor(localSessionId, userId, scopeKey)(req, entry.sharedPermission);
       entry.sharedPermission.decide(decision);
@@ -3616,7 +3723,8 @@ export function createTurnRunner(
         channel,
         userId,
         requesterIsOwner: migratedTurn?.requesterIsOwner === true,
-        policy: resolveFeishuGroupPolicyForLane(userId, migratedTurn?.botContextId),
+        senderId: migratedTurn?.overloadRetryItem?.groupRuntime?.scope.respondent,
+        policy: migratedTurn?.overloadRetryItem?.groupRuntime?.policy ?? resolveFeishuGroupPolicyForLane(userId, migratedTurn?.botContextId),
         toolName: req.toolName,
       });
       if (feishuGate.block) {
@@ -5593,7 +5701,7 @@ export function createTurnRunner(
           }
           if (!isStillCurrent()) return;
         }
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true, group: item.groupRuntime });
       } else {
         const retryOption =
           !useContinuationPrompt && item.prePersistedUserMessage?.clientId
@@ -5641,7 +5749,7 @@ export function createTurnRunner(
             ...(plan.acpTransientRebuild && !preparedUnhealthy && plan.failingSession
               ? { forceRebuildSession: plan.failingSession }
               : {}),
-            allowRebuildOnClosed: true,
+            allowRebuildOnClosed: true, group: item.groupRuntime,
           },
         );
       }
@@ -5660,7 +5768,8 @@ export function createTurnRunner(
             effectiveHandoff,
           )
         : baseMsg;
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const groupSend = await prepareGroupDispatch(state, userId, item);
+      const effectiveTurnPolicy = groupSend.turnPermissionPolicy;
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
@@ -5680,7 +5789,7 @@ export function createTurnRunner(
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
         ...retryAutoReviewSend.sendOptions,
-        ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
+        ...groupSend,
         afterTurnReserved: async () => {
           const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
           if (!effectiveTurnPolicy && !limit) return;
@@ -5696,6 +5805,7 @@ export function createTurnRunner(
           );
         },
         beforeProviderStart: async () => {
+          item.groupRuntime?.scope.assertCurrent?.();
           const noticeSession = state.makerSession;
           const noticeScope = turn.scopeKey;
           bindRuntimeRecoveryNotice(noticeSession, async (text) => {
@@ -5730,7 +5840,7 @@ export function createTurnRunner(
           const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldRetryHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
+              item.groupRuntime?.turn.subject ?? adaptImBotToExecutionSubject({
                 channel: channel as ImBotAdapterChannel,
                 isOwner: resolveLiveTurnRequesterIsOwner(item),
                 chatKind: item.channelToolScope?.chatKind ?? 'group',
@@ -5780,6 +5890,7 @@ export function createTurnRunner(
                     shouldRetryHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
+                    if (item.groupRuntime) return scopedPermission(rowId, request, item);
                     if (!shouldRetryHardDenyDestructive()) return null;
                     const guard = checkChannelDestructiveToolCall(
                       request.toolName,
@@ -6306,7 +6417,8 @@ export function createTurnRunner(
           channel,
           userId,
           requesterIsOwner: activeTurnForGate?.requesterIsOwner === true,
-          policy: resolveFeishuGroupPolicyForLane(userId, activeTurnForGate?.botContextId),
+          senderId: activeTurnForGate?.overloadRetryItem?.groupRuntime?.scope.respondent,
+          policy: activeTurnForGate?.overloadRetryItem?.groupRuntime?.policy ?? resolveFeishuGroupPolicyForLane(userId, activeTurnForGate?.botContextId),
           toolName: req.toolName,
         });
         if (feishuGate.block) {

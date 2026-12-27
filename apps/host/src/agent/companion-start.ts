@@ -1,5 +1,6 @@
 import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
+import { readChannelGroupPolicy } from '../../../desktop/src/main/im/feishu/groupRuntime.js';
 import { readPluginImGroupPolicy } from '../../../desktop/src/main/maker-ipc/pluginImTaskAdmissionCore.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -47,6 +48,11 @@ export function createHostCompanionStart(ports: {
   const pending = new Map<string, { snapshot: BotProfileRuntimeSnapshot; check(): void }>();
   const agent = (kind: CreateSessionOptions['agentKind']): AgentKind => kind === 'acp' ? 'pi' : kind;
   const configured: BotProfileRuntimeDeps = {
+    readChannelGroupPolicy,
+    readPluginImGroupPolicy(botId, sessionId, routeKey) {
+      const group = readPluginImGroupPolicy(botId, sessionId, routeKey);
+      return group ? { guestPermission: 'chat', allowGroupPluginTools: false } : null;
+    },
     getUserName: ports.getUserName,
     prepareSharedSkills: ports.prepareSharedSkills,
     async listSkills({ agentKind, workingDir }) {

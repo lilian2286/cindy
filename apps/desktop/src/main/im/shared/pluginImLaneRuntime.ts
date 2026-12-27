@@ -25,7 +25,7 @@ import {
   isBotImLaneRunning, readBotImLaneActivity, readBotImLaneArchiveActivity, restartBotImLaneSession,
 } from './botImLaneRuntime.js';
 import {
-  connectPluginImBinding, disconnectPluginImBindings, listPluginImBindings, pluginImOwnerGuard, readPluginImBindings,
+  normalizePluginGroupPolicy, connectPluginImBinding, disconnectPluginImBindings, listPluginImBindings, pluginImOwnerGuard, readPluginImBindings,
   updatePluginImBinding, type PluginImBinding, type PluginImStoredLane,
 } from './pluginImConnectionStoreCore.js';
 import { clearPluginImPairingCandidates, pluginImCandidateViews, replacePluginImCandidates } from './pluginImPairingCandidates.js';
@@ -123,8 +123,10 @@ async function requireActiveBot(botId: string): Promise<void> {
 
 export async function bindPluginImConnection(payload: unknown): Promise<void> {
   const value = requireObject(payload);
+  const groupPolicy = normalizePluginGroupPolicy(value.groupPolicy);
   const { botId, pluginId, connectionId, ownerSenderId, ownerRouteKey, allowGroupPluginTools } = value;
-  if (Object.keys(value).some((key) => !['channel', 'botId', 'pluginId', 'connectionId', 'ownerSenderId', 'ownerRouteKey', 'allowGroupPluginTools'].includes(key))
+  if (Object.keys(value).some((key) => !['channel', 'botId', 'pluginId', 'connectionId', 'ownerSenderId', 'ownerRouteKey', 'allowGroupPluginTools', 'groupPolicy'].includes(key))
+    || (value.groupPolicy !== undefined && !groupPolicy)
     || (allowGroupPluginTools !== undefined && typeof allowGroupPluginTools !== 'boolean')
     || !isPluginImExternalId(botId) || !isPluginImExternalId(pluginId)
     || (connectionId !== undefined && (typeof connectionId !== 'string' || !/^[a-f0-9]{12}$/.test(connectionId)))
@@ -145,7 +147,7 @@ export async function bindPluginImConnection(payload: unknown): Promise<void> {
   assertCurrent();
   await requireActiveBot(botId);
   const input: BotImPluginBindInput = {
-    channel: 'plugin', botId, pluginId, connectionId, allowGroupPluginTools,
+    channel: 'plugin', botId, pluginId, connectionId, allowGroupPluginTools, groupPolicy,
     ...(isPluginImExternalId(ownerSenderId) && isPluginImExternalId(ownerRouteKey) ? { ownerSenderId, ownerRouteKey } : {}),
   };
   await connectPluginImBinding(input, plugin.name, assertCurrent);

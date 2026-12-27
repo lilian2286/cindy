@@ -788,7 +788,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const record = vi.spyOn(readImRuntimePorts(), 'recordStartupError').mockImplementation(() => {});
     const opener = vi.fn(() => true);
     try {
-      await getRunner().runAgentTurn({ botContextId: 'cli_bot', userId: topic, userMessageId: 'om_wire',
+      await getRunner().runAgentTurn({ botContextId: 'cli_bot', userId: topic, userMessageId: 'om_wire', requesterIsOwner: true,
         text: 'test question', attachments: [], onEarlyReject: opener });
       const notice = expect.stringContaining('未知错误');
       expect(opener.mock.calls).toEqual([['unknown_startup_failure', notice]]);
@@ -2643,6 +2643,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy: policy,
       });
       expect(h.session.send).toHaveBeenCalledTimes(1);
+      expect(h.send.mock.calls[0]?.[1]?.toolsDisabled).toBe(true);
       const sent = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
       expect(sent).toMatchObject({
         origin: policy.origin,
@@ -9951,7 +9952,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           botContextId: 'fs-bot',
           userId: 'g/oc_group1',
           userMessageId: 'om_1',
-          text: 'feishu group run',
+          text: 'feishu group run', requesterIsOwner: true,
           attachments: [],
         });
         h2.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'fs-tu-1', input: { command: 'ls' } } });

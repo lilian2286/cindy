@@ -318,7 +318,7 @@ export function buildFeishuAdapterCore(
         event.messageId,
         event.speaker.isOwner,
         isCompanion() ? 'destructive' : 'mutating',
-        lane && explicitPolicy ? { chatId: lane.chatId, policy: explicitPolicy } : undefined,
+        lane && explicitPolicy ? { chatId: lane.chatId, policy: explicitPolicy, senderId: event.speaker.id } : undefined,
       );
     },
     turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
@@ -363,6 +363,7 @@ export function buildFeishuAdapterCore(
       return {
         channel: 'feishu',
         im: feishuIm,
+        ...(lane && !requesterIsOwner ? { readGroupPolicy: () => resolveGroupPolicy(lane.chatId) } : {}),
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,

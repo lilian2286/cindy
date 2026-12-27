@@ -131,6 +131,7 @@ import {
 } from './extraDirsValidator.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
+import { PLUGIN_GROUP_RUNTIME, type PluginGroupRuntime } from './pluginImGroupTurn.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
 import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
@@ -221,6 +222,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  readonly [PLUGIN_GROUP_RUNTIME]?: (session: PluginGroupRuntime, activate?: boolean) => boolean;
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
@@ -1871,6 +1873,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
+      const groupRuntime = requestedSendOpts[PLUGIN_GROUP_RUNTIME];
+      if (groupRuntime && !groupRuntime(sess)) requestedSendOpts.toolsDisabled = true;
       if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
         && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE));
@@ -2522,13 +2526,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
           assertCodexReadRetryDispatchable?.();
         };
-        const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
+        const beforeProviderStart = recovery || deps.beforeProviderStart || groupRuntime || retryGeneration !== undefined
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
               recovery?.assertCurrent();
               assertRetryCurrent();
               await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
+              if (groupRuntime && !so.toolsDisabled && !groupRuntime(sess, true)) {
+                throw new Error('IM group runtime changed before dispatch');
+              }
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
               recovery?.assertCurrent();

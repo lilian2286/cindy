@@ -1149,6 +1149,7 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      readOnlyTools: startOpts.readOnlyTools === true && !startOpts.imProjectQuery,
       vendorOptions: startOpts.vendorOptions,
       imProjectQuery: startOpts.imProjectQuery,
       projectDir: meta.projectDir,

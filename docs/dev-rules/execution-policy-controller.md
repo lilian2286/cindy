@@ -40,3 +40,11 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 - 绕过控制器伪造 `SUBJECT_SEAL`。
 
 新增任何外部渠道、插件入口或工具权限边界时，必须先在 `packages/maker-shared/src/executionPolicy.ts` 注册对应适配器并补齐黄金兼容矩阵单测，禁止绕开控制器自建一套拦截逻辑。
+
+## 外部群聊的工具边界
+
+飞书群按实际发言人和当前绑定重新检查准入。纯聊天禁用工具。只读项目使用本机只读引擎，工具请求还要核对本轮输入、项目路径和显式项目记忆范围。切换权限或项目后重建运行时。
+
+桌面插件群仅在本机绑定中明确设置 `allowGroupPluginTools: true`、`groupPolicy.guestPermission: read-only-project` 和有效项目目录 `groupPolicy.projectDir` 时开放只读工具。插件消息和旧回执不能授予权限。绑定代次、会话路由、只读引擎或项目不匹配时禁用工具。
+
+Node Host 的插件群始终只允许聊天。队列强制禁用工具，执行器拒绝缺少禁用标记的输入。跨端能力 `companionImGroupPluginTools` 在 Host 具备同等项目隔离前保持关闭。

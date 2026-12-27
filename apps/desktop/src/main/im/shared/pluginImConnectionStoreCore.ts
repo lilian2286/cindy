@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -21,6 +22,7 @@ export interface PluginImBinding {
   active: boolean;
   ownerSenderId?: string;
   allowGroupPluginTools?: boolean;
+  groupPolicy?: BotImPluginBindInput['groupPolicy'];
   ownerRouteKey?: string;
   status: BotImPluginStatus;
   lanes: PluginImStoredLane[];
@@ -38,6 +40,16 @@ interface PluginImConnectionDocument {
 const MAX_BYTES = 1024 * 1024;
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{12}$/.test(value);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+export function normalizePluginGroupPolicy(value: unknown): BotImPluginBindInput['groupPolicy'] {
+  if (!isRecord(value) || value.guestPermission !== 'read-only-project'
+    || Object.keys(value).some(key => key !== 'guestPermission' && key !== 'projectDir')
+    || typeof value.projectDir !== 'string' || value.projectDir.length > 1024) return;
+  const dir = value.projectDir.trim();
+  if (!path.isAbsolute(dir) || /[\u0000-\u001f]/.test(dir) || path.resolve(dir) === path.parse(dir).root
+    || /^[\\/]{2}/.test(dir) || dir.split(/[\\/]/).includes('..')) return;
+  return { guestPermission: value.guestPermission, projectDir: path.resolve(dir) };
+}
 
 function normalizeBindings(value: unknown): PluginImBinding[] {
   if (!Array.isArray(value)) return [];
@@ -59,6 +71,7 @@ function normalizeBindings(value: unknown): PluginImBinding[] {
     const detail = isRecord(entry.status) && typeof entry.status.detail === 'string' ? entry.status.detail : undefined;
     return [{
       id: entry.id, botId: entry.botId, pluginId: entry.pluginId, generation: entry.generation,
+      groupPolicy: normalizePluginGroupPolicy(entry.groupPolicy),
       active: entry.active, name: entry.name, ...owner, lanes, allowGroupPluginTools: entry.allowGroupPluginTools === true,
       status: { kind: status ?? 'idle', ...(detail ? { detail } : {}) },
     }];
@@ -175,7 +188,9 @@ export function connectPluginImBinding(input: BotImPluginBindInput, name: string
     }
     const samePairedChat = previous?.ownerSenderId === input.ownerSenderId && previous?.ownerRouteKey === input.ownerRouteKey;
     const allowGroupPluginTools = input.allowGroupPluginTools === true;
-    const sameTools = (previous?.allowGroupPluginTools === true) === allowGroupPluginTools;
+    const groupPolicy = normalizePluginGroupPolicy(input.groupPolicy);
+    const sameTools = (previous?.allowGroupPluginTools === true) === allowGroupPluginTools
+      && previous?.groupPolicy?.projectDir === groupPolicy?.projectDir;
     if (previous?.active && (input.connectionId === undefined || (samePairedChat && sameTools))) return previous;
     const binding: PluginImBinding = {
       id: previous?.id ?? randomBytes(6).toString('hex'),
@@ -185,7 +200,7 @@ export function connectPluginImBinding(input: BotImPluginBindInput, name: string
       name,
       active: true,
       ownerSenderId: input.ownerSenderId,
-      allowGroupPluginTools,
+      allowGroupPluginTools, groupPolicy,
       ownerRouteKey: input.ownerRouteKey,
       status: previous?.active ? previous.status : { kind: 'idle' },
       lanes: previous?.lanes.filter((lane) => samePairedChat || (!lane.isOwnerLane && lane.routeKey !== input.ownerRouteKey)) ?? [],

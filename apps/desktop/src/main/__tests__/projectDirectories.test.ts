@@ -110,6 +110,19 @@ it('rejects overlapping and symlink-equivalent directories before saving access'
     ]),
   ).rejects.toThrow();
 });
+it('keeps the isolated read-only project boundary when the task inherits extra grants', async () => {
+  h.row = {
+    workspaceKind: 'project', source: 'bot', projectDir: main, workingDir: main, remoteHostId: null,
+    extraDirs: JSON.stringify([reference]), writableDirs: JSON.stringify([output]),
+  };
+  const setExtraDirs = vi.fn();
+  const setWritableDirs = vi.fn();
+  const session = { id: 'group', readOnlyTools: true, capabilities, setExtraDirs, setWritableDirs } as unknown as Session;
+  await applyProjectDirectoriesForTurn(session);
+  expect(setExtraDirs).not.toHaveBeenCalled();
+  expect(setWritableDirs).not.toHaveBeenCalled();
+});
+
 it('applies the owning project to a worktree on each turn and preserves legacy task-only grants', async () => {
   h.row = {
     workspaceKind: 'project',

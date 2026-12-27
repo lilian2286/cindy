@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { PLUGIN_IM_BRIDGE_CAPABILITIES } from '../../shared/pluginImBridge.js';
+import { adaptPluginImGroupToExecutionSubject, evaluateGroupExecutionPolicy } from '@cindy/maker-shared/execution-policy';
+import type { BotImPluginGroupPolicy } from '../../shared/botImConnection.js';
 import type { PluginImLaneView, PluginTaskMessageRelay } from '../../shared/pluginTasks.js';
 import { readPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 
@@ -58,6 +59,8 @@ export interface PluginImGroupPolicy {
   generation: string;
   preserveIdentity: true;
   allowGroupPluginTools: boolean;
+  guestPermission: 'chat' | BotImPluginGroupPolicy['guestPermission'];
+  projectDir?: string;
   mode: 'chat' | 'plugin-tools';
 }
 
@@ -70,10 +73,14 @@ export function readPluginImGroupPolicy(
   if (!binding || !binding.lanes.some(lane => lane.sessionId === sessionId && lane.target === 'channel'
     && lane.chatType === 'group' && !lane.isOwnerLane && pluginImStorageRoute(binding, lane) === routeKey)) return null;
   const allowGroupPluginTools = binding.allowGroupPluginTools === true;
+  const settings = binding.groupPolicy;
+  const subject = adaptPluginImGroupToExecutionSubject({ settings, routeKey, botId, sessionId, allowGroupPluginTools });
   return {
     kind: 'plugin-im-group', botId, pluginId: binding.pluginId, bindingId: binding.id, generation: binding.generation,
     preserveIdentity: true, allowGroupPluginTools,
-    mode: allowGroupPluginTools && PLUGIN_IM_BRIDGE_CAPABILITIES.companionImGroupPluginTools ? 'plugin-tools' : 'chat',
+    guestPermission: settings?.guestPermission ?? 'chat',
+    projectDir: settings?.projectDir,
+    mode: evaluateGroupExecutionPolicy(subject).readOnlyTools ? 'plugin-tools' : 'chat',
   };
 }
 

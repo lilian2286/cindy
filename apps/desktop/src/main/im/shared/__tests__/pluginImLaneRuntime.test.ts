@@ -244,6 +244,12 @@ describe('bound IM plugin lanes', () => {
     expect(enabled).toMatchObject({ sessionId: lane.sessionId, isOwnerLane: false, binding: { allowGroupPluginTools: true } });
     expect(policy()).toMatchObject({ generation: enabled.binding.generation, allowGroupPluginTools: true, mode: 'chat' });
     await expect(listActivePluginImBindings(pluginId)).resolves.toMatchObject([{ allowGroupPluginTools: true }]);
+    const groupPolicy = { guestPermission: 'read-only-project', projectDir: m.dir };
+    await expect(bindPluginImConnection({ ...edit, allowGroupPluginTools: true, groupPolicy: { ...groupPolicy, projectDir: '..' } }))
+      .rejects.toThrow('INVALID_IM_BINDING');
+    await bindPluginImConnection({ ...edit, allowGroupPluginTools: true, groupPolicy });
+    expect(enabled.assertCurrent).toThrow('IM_BINDING_REQUIRED');
+    expect(policy()).toMatchObject({ ...groupPolicy, mode: 'plugin-tools' });
     await bindPluginImConnection({ ...edit, allowGroupPluginTools: false });
     expect(enabled.assertCurrent).toThrow('IM_BINDING_REQUIRED');
     expect(policy()?.allowGroupPluginTools).toBe(false);

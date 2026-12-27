@@ -1,3 +1,5 @@
+import { adaptExternalImGroupToExecutionSubject, evaluateGroupExecutionPolicy } from '@cindy/maker-shared/execution-policy';
+import { canGroupMemberAsk, resolveExternalGroupGuestPermission } from '../../../shared/groupBotSettings.js';
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
 import {
@@ -6,6 +8,7 @@ import {
   type FeishuGroupGuestPermission,
 } from '../../../shared/botImConnection.js';
 import {
+  resolveGroupTurnPolicy,
   resolveImBotTurnPermissionPolicy,
   resolveLegacyOwnerCompatTurnPermissionPolicy,
 } from '../../policy/executionPolicyBridgeCore.js';
@@ -24,6 +27,7 @@ export interface FeishuGroupExecutionHandoff {
 }
 
 export interface FeishuExecutionPolicyAdapterInput {
+  senderId?: string;
   chatId: string;
   taskId: string;
   isOwner: boolean;
@@ -51,114 +55,87 @@ export function isFeishuGroupMemberAllowed(
   senderOpenId: string | undefined,
   isOwner: boolean,
 ): boolean {
-  if (isOwner) return true;
-  if (policy.whoCanAsk === 'all') return true;
-  if (!senderOpenId) return false;
-  return policy.trustedMemberIds.includes(senderOpenId);
+  return canGroupMemberAsk(policy, senderOpenId, isOwner);
+}
+
+export function resolveFeishuGroupTurn(input: {
+  policy: FeishuGroupBotPolicy;
+  senderId?: string;
+  isOwner: boolean;
+  sessionId?: string;
+  taskId?: string;
+  projectDir?: string;
+  taskPermissionMode?: string;
+  guestCapped?: boolean;
+}) {
+  const subject = adaptExternalImGroupToExecutionSubject({
+    settings: input.policy, senderId: input.senderId, isBoundUser: input.isOwner,
+    sessionId: input.sessionId, projectDir: input.policy.projectDir ?? input.projectDir,
+  });
+  return {
+    subject,
+    ...resolveGroupTurnPolicy(subject, {
+      origin: { kind: 'im', channel: 'feishu', taskId: input.taskId },
+      taskPermissionMode: input.taskPermissionMode, guestCapped: input.guestCapped,
+    }),
+  };
 }
 
 export function resolveFeishuGroupExecutionHandoff(args: {
   chatId: string;
   taskId?: string;
+  senderId?: string;
   isOwner: boolean;
   policy?: FeishuGroupBotPolicy;
   scope?: 'mutating' | 'destructive';
 }): FeishuGroupExecutionHandoff {
   const policy = args.policy ?? DEFAULT_FEISHU_GROUP_BOT_POLICY;
-  const scope = args.scope ?? 'mutating';
-  const external = executionPolicyAdapter?.resolveHandoff?.({
-    chatId: args.chatId,
-    taskId: args.taskId ?? '',
-    isOwner: args.isOwner,
-    policy,
-    scope,
+  const subject = adaptExternalImGroupToExecutionSubject({
+    settings: policy, isBoundUser: args.isOwner, senderId: args.senderId,
   });
-  if (external) return external;
-  if (args.isOwner) {
-    return {
-      channel: 'feishu',
-      chatId: args.chatId,
-      tier: 'same-as-owner',
-      toolAccess: 'owner-equivalent',
-      allowOwnerDmApprovalCard: true,
-      allowGuestMemory: true,
-      denyReasonForBlockedTool: null,
-    };
-  }
-  switch (policy.guestPermission) {
-    case 'chat':
-      return {
-        channel: 'feishu',
-        chatId: args.chatId,
-        tier: 'chat',
-        toolAccess: 'no-tools',
-        allowOwnerDmApprovalCard: false,
-        allowGuestMemory: policy.allowGuestMemory,
-        denyReasonForBlockedTool: 'Feishu group policy is chat-only; tool execution is disabled for group members.',
-      };
-    case 'read-only-project':
-      return {
-        channel: 'feishu',
-        chatId: args.chatId,
-        tier: 'read-only-project',
-        toolAccess: 'read-only',
-        allowOwnerDmApprovalCard: false,
-        allowGuestMemory: policy.allowGuestMemory,
-        denyReasonForBlockedTool: 'Feishu group policy is read-only project access; mutating or privileged tool execution is disabled.',
-      };
-    case 'same-as-owner':
-      return {
-        channel: 'feishu',
-        chatId: args.chatId,
-        tier: 'same-as-owner',
-        toolAccess: 'owner-equivalent',
-        allowOwnerDmApprovalCard: true,
-        allowGuestMemory: policy.allowGuestMemory,
-        denyReasonForBlockedTool: null,
-      };
-    case 'auto':
-    default:
-      return {
-        channel: 'feishu',
-        chatId: args.chatId,
-        tier: 'auto',
-        toolAccess: 'confirm-mutating',
-        allowOwnerDmApprovalCard: true,
-        allowGuestMemory: policy.allowGuestMemory,
-        denyReasonForBlockedTool: null,
-      };
-  }
+  const group = evaluateGroupExecutionPolicy(subject);
+  const tier = resolveExternalGroupGuestPermission(policy, args.senderId, args.isOwner) ?? 'chat';
+  const external = executionPolicyAdapter?.resolveHandoff?.({
+    ...args, taskId: args.taskId ?? '', policy, scope: args.scope ?? 'mutating',
+  });
+  if (external && group.admitted && external.tier === tier && !isNonStallingFeishuGroupTier(tier)) return external;
+  return {
+    channel: 'feishu', chatId: args.chatId, tier,
+    toolAccess: group.toolsDisabled ? 'no-tools' : group.readOnlyTools ? 'read-only'
+      : tier === 'same-as-owner' ? 'owner-equivalent' : 'confirm-mutating',
+    allowOwnerDmApprovalCard: !group.toolsDisabled && !group.readOnlyTools,
+    allowGuestMemory: args.isOwner || group.allowGuestMemory,
+    denyReasonForBlockedTool: group.toolsDisabled ? 'Group tool execution is disabled.'
+      : group.readOnlyTools ? 'Only read-only project inspection is allowed.' : null,
+  };
 }
 
 export function isNonStallingFeishuGroupTier(tier: FeishuGroupExecutionTier | undefined): boolean {
   return tier === 'chat' || tier === 'read-only-project';
 }
 
+type FeishuPolicyOptions = { chatId: string; policy: FeishuGroupBotPolicy; senderId?: string };
+
 export function createFeishuGroupTurnPermissionPolicy(
-  taskId: string,
-  isOwner?: boolean,
-  scope: 'mutating' | 'destructive' = 'mutating',
-  options?: { chatId?: string; policy?: FeishuGroupBotPolicy },
-): TurnPermissionPolicy {
-  if (options?.chatId && options.policy && executionPolicyAdapter?.resolveTurnPermissionPolicy) {
-    const adapted = executionPolicyAdapter.resolveTurnPermissionPolicy({
-      chatId: options.chatId,
-      taskId,
-      isOwner: isOwner === true,
-      policy: options.policy,
-      scope,
-    });
-    if (adapted) return adapted;
+  taskId: string, isOwner?: boolean, scope?: 'mutating' | 'destructive',
+): TurnPermissionPolicy;
+export function createFeishuGroupTurnPermissionPolicy(
+  taskId: string, isOwner: boolean | undefined, scope: 'mutating' | 'destructive', options?: FeishuPolicyOptions,
+): TurnPermissionPolicy | undefined;
+export function createFeishuGroupTurnPermissionPolicy(
+  taskId: string, isOwner?: boolean, scope: 'mutating' | 'destructive' = 'mutating', options?: FeishuPolicyOptions,
+): TurnPermissionPolicy | undefined {
+  if (options) {
+    const input = { ...options, taskId, isOwner: isOwner === true, scope };
+    const group = resolveFeishuGroupTurn(input);
+    const adapted = executionPolicyAdapter?.resolveTurnPermissionPolicy?.(input);
+    return group.sendOptions.turnPermissionPolicy && (adapted ?? group.sendOptions.turnPermissionPolicy);
   }
-  const effectiveScope: 'mutating' | 'destructive' =
-    isOwner !== true && (options?.policy?.guestPermission === 'chat' || options?.policy?.guestPermission === 'read-only-project')
-      ? 'mutating'
-      : scope;
   const unified = resolveImBotTurnPermissionPolicy({
     channel: 'feishu',
     isOwner,
     chatKind: 'group',
-    scope: effectiveScope,
+    scope,
     origin: { kind: 'im', channel: 'feishu', taskId },
   });
   return (
@@ -166,7 +143,7 @@ export function createFeishuGroupTurnPermissionPolicy(
     resolveLegacyOwnerCompatTurnPermissionPolicy({
       origin: { kind: 'im', channel: 'feishu', taskId },
       source: 'group',
-      scope: effectiveScope,
+      scope,
     })
   );
 }

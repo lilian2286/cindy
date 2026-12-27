@@ -13,7 +13,10 @@ test('headless group bridge uses an isolated companion queue and rechecks home, 
   const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
   f.db.prepare("INSERT INTO bot_profiles (id, display_name, description, status, created_at, updated_at) VALUES (?, 'Ada', 'Helper', 'active', 1, 1)").run(botId);
   f.db.prepare("INSERT INTO bot_profile_versions (id, bot_id, version, identity_source, created_at) VALUES ('v', ?, 1, 'Ada', 1)").run(botId);
-  const binding = await connectPluginImBinding({ channel: 'plugin', botId, pluginId, allowGroupPluginTools: true }, 'Bridge');
+  const binding = await connectPluginImBinding({
+    channel: 'plugin', botId, pluginId, allowGroupPluginTools: true,
+    groupPolicy: { guestPermission: 'read-only-project', projectDir: process.cwd() },
+  }, 'Bridge');
   let current = true;
   let homed = true;
   let connected = true;
@@ -30,9 +33,11 @@ test('headless group bridge uses an isolated companion queue and rechecks home, 
   f.bind(bots);
   const page = f.pages.get('query-full')!;
   const call = (body: object) => page.send('send', { type: 'tasks-request', ...body }) as Promise<{
-    ok: boolean; data: { sessionId: string; revision: number; runId: string; activityPhase: string; companionImGroupOnly: boolean; items: unknown[] };
+    ok: boolean; data: { sessionId: string; revision: number; runId: string; activityPhase: string; companionImGroupOnly: boolean; companionImGroupPluginTools: boolean; items: unknown[] };
   }>;
-  assert.equal((await call({ kind: 'capabilities' })).data.companionImGroupOnly, true);
+  const capabilities = (await call({ kind: 'capabilities' })).data;
+  assert.equal(capabilities.companionImGroupOnly, true);
+  assert.equal(capabilities.companionImGroupPluginTools, false);
   assert.deepEqual((await call({ kind: 'listBindings' })).data, [{ id: binding.id, botId, botName: 'Ada', ownerPaired: false, allowGroupPluginTools: true }]);
   const lane = { botId, routeKey: 'room' };
   const ensure = { kind: 'ensureLane', ...lane, chatType: 'group' };

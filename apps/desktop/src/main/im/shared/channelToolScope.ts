@@ -51,6 +51,7 @@ export type FeishuToolTransport = Pick<
 > & Partial<Pick<FeishuIM, 'resolveGroupTopicReplyAnchor'>>;
 
 export interface FeishuToolScope {
+  readGroupPolicy?: () => import('../../../shared/botImConnection.js').FeishuGroupBotPolicy;
   respondent?: string;
   channel: 'feishu';
   im: FeishuToolTransport;

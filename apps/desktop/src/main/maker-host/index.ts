@@ -127,6 +127,8 @@ import { isAppUpdateOwnerTurn } from '../agent-app-update/callerAuthority.js';
 import { markKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.js';
 import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart, reconcileOrcaRemoteWorkerBeforePublish } from '../maker-ipc/orcaSessionStartOptions.js';
+import { readPluginImGroupPolicy } from '../maker-ipc/pluginImTaskAdmissionCore.js';
+import { noteFeishuGroupRuntimeStarted, readChannelGroupPolicy } from '../im/feishu/groupRuntime.js';
 import {
   hydrateBotProfileRuntime,
   markBotProfileRuntimeApplied,
@@ -2246,6 +2248,8 @@ export function getMaker(): Maker {
           coreMemorySummary,
         };
       },
+      readChannelGroupPolicy,
+      readPluginImGroupPolicy,
       readGroupBotSettings: ({ groupId, botId }) =>
         readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
       listLinkedProjectDirs: async ({ botId }) => {
@@ -2565,6 +2569,7 @@ export function getMaker(): Maker {
           markOrcaMcpHydratedIfNeeded(session.id, options);
         },
         onStartSucceeded: async (sessionId, opts) => {
+          noteFeishuGroupRuntimeStarted(sessionId);
           const pendingToken = pendingProjectSkillLinksTokens.get(opts);
           if (pendingToken) {
             projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
