@@ -17064,6 +17064,10 @@
           },
           "trustedIdsLabel": "Trusted member open_ids",
           "trustedIdsPlaceholder": "ou_xxx, ou_yyy (comma-separated)",
+          "adminIdsLabel": "Feishu admins (all groups)",
+          "adminIdsPlaceholder": "ou_xxx, ou_yyy (comma separated)",
+          "adminIdsHint": "Listed members can run local and project actions across every Feishu group on this bot without per-group setup, but cannot change policies, manage admins, or write private memory. Other members follow each group’s default permission.",
+          "adminIdsInvalid": "Enter valid Feishu Open IDs starting with ou_ (comma separated).",
           "guestPermissionLabel": "Guest permission tier",
           "guestPermission": {
             "chat": "Chat only (no tools)",

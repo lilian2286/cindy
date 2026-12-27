@@ -147,6 +147,20 @@ export function setBotImConnectionGroupPolicy(
   return api.setGroupActivation(payload);
 }
 
+export function setBotImConnectionFeishuAdmins(
+  api: BotImConnectionApi | null,
+  id: string,
+  adminMemberIds: string[],
+): Promise<BotImConnectionGroupsPayload> {
+  if (!api?.setGroupActivation) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  const payload = {
+    id,
+    scope: 'feishu-admins',
+    adminMemberIds,
+  } as unknown as Parameters<NonNullable<BotImConnectionApi['setGroupActivation']>>[0];
+  return api.setGroupActivation(payload);
+}
+
 export function botImConnectionFeishuReplySupported(api: BotImConnectionApi | null): boolean {
   return !!api && typeof api.setFeishuReplySetting === 'function';
 }

@@ -57,11 +57,14 @@ export function connectionIdentityOf(transport: BotImTransportInstance | undefin
 export function connectionViewOf(
   record: BotImConnectionRecord,
   transport: BotImTransportInstance | undefined,
-  extra?: Pick<BotImConnectionView, 'feishuAppMode' | 'feishuGroupPolicies'>,
+  extra?: Pick<BotImConnectionView, 'feishuAppMode' | 'feishuGroupPolicies' | 'feishuAdminMemberIds'>,
 ): BotImConnectionView {
   return {
     ...record,
     ...(extra?.feishuAppMode ? { feishuAppMode: extra.feishuAppMode } : {}),
+    ...(extra?.feishuAdminMemberIds && extra.feishuAdminMemberIds.length > 0
+      ? { feishuAdminMemberIds: extra.feishuAdminMemberIds }
+      : {}),
     ...(extra?.feishuGroupPolicies && Object.keys(extra.feishuGroupPolicies).length > 0
       ? { feishuGroupPolicies: extra.feishuGroupPolicies }
       : {}),

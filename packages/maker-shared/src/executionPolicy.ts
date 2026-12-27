@@ -452,6 +452,7 @@ export type ExternalGroupGuestPermission = 'chat' | 'read-only-project' | 'auto'
 export interface ExternalGroupPolicySettings {
   readonly whoCanAsk?: 'all' | 'trusted';
   readonly trustedMemberIds?: readonly string[];
+  readonly adminMemberIds?: readonly string[];
   readonly guestPermission?: ExternalGroupGuestPermission;
   readonly allowGuestMemory?: boolean;
   readonly projectMode?: 'follow' | 'project' | 'none';
@@ -474,16 +475,31 @@ export interface PluginImGroupAdapterInput extends ExternalGroupAdapterInput {
   readonly routeKey?: string | null;
 }
 
+function isListedGroupMember(
+  ids: readonly string[] | undefined,
+  senderId: string | null | undefined,
+): boolean {
+  const id = typeof senderId === 'string' ? senderId.trim() : '';
+  return Boolean(id) && Array.isArray(ids)
+    && ids.some(member => typeof member === 'string' && member.trim() === id);
+}
+
+export function isExternalGroupAdminMember(
+  settings: ExternalGroupPolicySettings | null | undefined,
+  senderId: string | null | undefined,
+): boolean {
+  return isListedGroupMember(settings?.adminMemberIds, senderId);
+}
+
 export function resolveExternalGroupAccess(
   settings: ExternalGroupPolicySettings | null | undefined,
   senderId: string | null | undefined,
   isBoundUser: boolean,
 ): ExternalGroupGuestPermission | null {
   if (isBoundUser === true) return 'same-as-owner';
-  if (settings?.whoCanAsk === 'trusted') {
-    const id = typeof senderId === 'string' ? senderId.trim() : '';
-    if (!id || !Array.isArray(settings.trustedMemberIds)
-      || !settings.trustedMemberIds.some(member => typeof member === 'string' && member.trim() === id)) return null;
+  if (isExternalGroupAdminMember(settings, senderId)) return 'same-as-owner';
+  if (settings?.whoCanAsk === 'trusted' && !isListedGroupMember(settings.trustedMemberIds, senderId)) {
+    return null;
   }
   const permission = settings?.guestPermission;
   return permission === 'read-only-project' || permission === 'auto' || permission === 'same-as-owner'
@@ -542,7 +558,10 @@ export function adaptPluginImGroupToExecutionSubject(input: PluginImGroupAdapter
       sessionId: input.sessionId, botId: input.botId,
     });
   }
-  return externalGroupGuest('plugin-im-group', input, input.allowGroupPluginTools === true);
+  const sanitized = input.settings
+    ? { ...input.settings, adminMemberIds: undefined }
+    : input.settings;
+  return externalGroupGuest('plugin-im-group', { ...input, settings: sanitized }, input.allowGroupPluginTools === true);
 }
 
 export interface GroupExecutionPolicy {

@@ -16948,6 +16948,10 @@
           },
           "trustedIdsLabel": "受信任成員 open_id",
           "trustedIdsPlaceholder": "ou_xxx, ou_yyy（以逗號分隔）",
+          "adminIdsLabel": "飛書管理員 open_id（全群生效）",
+          "adminIdsPlaceholder": "ou_xxx, ou_yyy（逗號分隔）",
+          "adminIdsHint": "指定成員在該機器人的所有飛書群內可執行本機與專案操作（同目前權限模式），無需逐群設定，但不可修改策略、增刪管理員或寫入私有記憶；其他成員仍遵循各群預設權限。",
+          "adminIdsInvalid": "請輸入有效的飛書 Open ID（以 ou_ 開頭，逗號分隔）。",
           "guestPermissionLabel": "群組成員工具權限",
           "guestPermission": {
             "chat": "僅對話（不使用工具）",

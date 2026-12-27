@@ -16948,6 +16948,10 @@
           },
           "trustedIdsLabel": "受信任成员 open_id",
           "trustedIdsPlaceholder": "ou_xxx, ou_yyy（逗号分隔）",
+          "adminIdsLabel": "飞书管理员 open_id（全群生效）",
+          "adminIdsPlaceholder": "ou_xxx, ou_yyy（逗号分隔）",
+          "adminIdsHint": "指定成员在该机器人的所有飞书群内可执行本机与项目操作（同当前权限模式），无需逐群配置，但不可修改策略、增删管理员或写私有记忆；其他成员仍遵循各群默认权限。",
+          "adminIdsInvalid": "请输入有效的飞书 Open ID（以 ou_ 开头，逗号分隔）。",
           "guestPermissionLabel": "群成员工具权限",
           "guestPermission": {
             "chat": "仅对话（不使用工具）",

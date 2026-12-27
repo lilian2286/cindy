@@ -33,6 +33,8 @@ import { toast } from '@/lib/toast';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import {
   DEFAULT_FEISHU_GROUP_BOT_POLICY,
+  isFeishuOwnerOpenId,
+  normalizeFeishuAdminMemberIds,
   normalizeFeishuTrustedMemberIds,
   type BotIMessageConfig,
   type BotImChannel,
@@ -60,6 +62,7 @@ import {
   maskBotImContextId,
   removeBotImConnection,
   resetBotImConnectionLane,
+  setBotImConnectionFeishuAdmins,
   setBotImConnectionGroupActivation,
   setBotImConnectionGroupPolicy,
   type BotImConnectionApi,
@@ -304,6 +307,13 @@ export function BotImConnectionDialog({
                     </p>
                   ) : null}
                 </SettingsBlock>
+              ) : null}
+              {connection.channel === 'feishu' && botImConnectionGroupsSupported(api) ? (
+                <FeishuConnectionAdmins
+                  api={api}
+                  connectionId={connection.id}
+                  admins={connection.feishuAdminMemberIds ?? []}
+                />
               ) : null}
               {(connection.channel === 'telegram' ||
                 connection.channel === 'imessage' ||
@@ -587,6 +597,98 @@ function ConnectionGroups({
           </div>
         );
       })}
+    </SettingsBlock>
+  );
+}
+
+function FeishuConnectionAdmins({
+  api,
+  connectionId,
+  admins,
+}: {
+  api: BotImConnectionApi | null;
+  connectionId: string;
+  admins: string[];
+}) {
+  const { t } = useBotTranslation();
+  const [draft, setDraft] = useState(() => admins.join(', '));
+  const [invalid, setInvalid] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const serialized = admins.join(', ');
+
+  useEffect(() => {
+    setDraft(serialized);
+    setInvalid(false);
+    setSaveError(false);
+  }, [serialized, connectionId]);
+
+  const commit = async () => {
+    if (saving) return;
+    const tokens = draft
+      .split(/[\s,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (tokens.some((token) => !isFeishuOwnerOpenId(token))) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    setSaveError(false);
+    setSaving(true);
+    try {
+      const normalized = normalizeFeishuAdminMemberIds(tokens);
+      await setBotImConnectionFeishuAdmins(apiRef.current, connectionId, normalized);
+      setDraft(normalized.join(', '));
+    } catch {
+      setSaveError(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SettingsBlock className="flex flex-col gap-2 py-3">
+      <FormField
+        label={t('bots.channels.groups.feishuPolicy.adminIdsLabel')}
+        hint={t('bots.channels.groups.feishuPolicy.adminIdsHint')}
+        error={
+          invalid
+            ? t('bots.channels.groups.feishuPolicy.adminIdsInvalid')
+            : saveError
+              ? t('bots.channels.groups.saveFailed')
+              : undefined
+        }
+      >
+        {(control) => (
+          <div className="flex items-center gap-2">
+            <Input
+              {...control}
+              mono
+              value={draft}
+              onChange={(value) => {
+                setDraft(value);
+                if (invalid) setInvalid(false);
+                if (saveError) setSaveError(false);
+              }}
+              placeholder={t('bots.channels.groups.feishuPolicy.adminIdsPlaceholder')}
+              spellCheck={false}
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              compact
+              loading={saving}
+              onClick={() => void commit()}
+            >
+              {t('bots.channels.groups.feishuPolicy.save')}
+            </Button>
+          </div>
+        )}
+      </FormField>
     </SettingsBlock>
   );
 }

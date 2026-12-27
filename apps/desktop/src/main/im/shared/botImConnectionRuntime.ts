@@ -20,6 +20,7 @@ import {
   isBotImGroupChatId,
   isFeishuGroupGuestPermission,
   isFeishuGroupWhoCanAsk,
+  normalizeFeishuAdminMemberIds,
   normalizeFeishuTrustedMemberIds,
   type BotImConnectionLanesPayload,
   type BotImConnectionListPayload,
@@ -104,7 +105,7 @@ export const {
   getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
   assertBotImConnectionAddable, listTeammateIMessageGroups,
   configureTeammateIMessageGroup, getBotIMessageConfig, updateBotIMessageConfig,
-  listBotImConnectionGroups, setBotImConnectionGroupMode, listBotImDiscordChannels,
+  listBotImConnectionGroups, setBotImConnectionGroupMode, setBotImConnectionFeishuAdmins, listBotImDiscordChannels,
   setBotImDiscordChannelAccess, setBotImFeishuReplySetting, stopBotImConnections,
   __testing,
 } = runtime;
@@ -210,12 +211,18 @@ export function registerBotImConnectionIpc(): void {
     assertTrustedAppRendererEvent(e);
     const p = (payload ?? {}) as {
       id?: unknown;
+      scope?: unknown;
+      adminMemberIds?: unknown;
       chatId?: unknown;
       mode?: unknown;
       policy?: unknown;
       chatName?: unknown;
     };
     if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (p.scope === 'feishu-admins' && p.chatId === undefined) {
+      if (!Array.isArray(p.adminMemberIds)) throwIpcError('INVALID_PARAMS', 'adminMemberIds is invalid');
+      return setBotImConnectionFeishuAdmins(p.id, normalizeFeishuAdminMemberIds(p.adminMemberIds));
+    }
     if (!isBotImGroupChatId(p.chatId)) {
       throwIpcError('INVALID_PARAMS', 'chatId is invalid');
     }
@@ -227,6 +234,9 @@ export function registerBotImConnectionIpc(): void {
       if (isFeishuGroupWhoCanAsk(raw.whoCanAsk)) next.whoCanAsk = raw.whoCanAsk;
       if (raw.trustedMemberIds !== undefined) {
         next.trustedMemberIds = normalizeFeishuTrustedMemberIds(raw.trustedMemberIds);
+      }
+      if (raw.adminMemberIds !== undefined) {
+        next.adminMemberIds = normalizeFeishuAdminMemberIds(raw.adminMemberIds);
       }
       if (isFeishuGroupGuestPermission(raw.guestPermission)) next.guestPermission = raw.guestPermission;
       if (typeof raw.allowGuestMemory === 'boolean') next.allowGuestMemory = raw.allowGuestMemory;

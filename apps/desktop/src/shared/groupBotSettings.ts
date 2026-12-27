@@ -17,6 +17,7 @@ export interface GroupBotReplyFormatSettings {
 }
 
 export interface ExternalGroupBotSettings extends GroupBotSettings {
+  adminMemberIds?: string[];
   activationMode: GroupBotActivationMode;
   replyFormat: GroupBotReplyFormatSettings;
 }
@@ -207,8 +208,12 @@ export function normalizeExternalGroupBotSettings(
   raw?: Partial<ExternalGroupBotSettings> | null,
 ): ExternalGroupBotSettings {
   const { summaryEnabled, summaryThresholdChars } = raw?.replyFormat ?? {};
+  const adminMemberIds = Array.isArray(raw?.adminMemberIds)
+    ? [...new Set(raw.adminMemberIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map(id => id.trim()))]
+    : undefined;
   return {
     ...normalizeGroupBotSettings(raw),
+    ...(adminMemberIds !== undefined ? { adminMemberIds } : {}),
     activationMode: raw?.activationMode === 'always' ? 'always' : 'mention',
     replyFormat: {
       ...(typeof summaryEnabled === 'boolean' ? { summaryEnabled } : {}),

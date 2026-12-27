@@ -5,6 +5,7 @@ import {
   DEFAULT_FEISHU_GROUP_BOT_POLICY,
   isFeishuGroupGuestPermission,
   isFeishuGroupWhoCanAsk,
+  normalizeFeishuAdminMemberIds,
   normalizeFeishuGroupBotPolicy,
   normalizeFeishuTrustedMemberIds,
   type BotImFeishuAppMode,
@@ -52,6 +53,7 @@ export interface StoredImChatSettings {
   receiveTopicVideos?: true;
   whoCanAsk?: FeishuGroupWhoCanAsk;
   trustedMemberIds?: string[];
+  adminMemberIds?: string[];
   guestPermission?: FeishuGroupGuestPermission;
   allowGuestMemory?: boolean;
   groupActivation?: BotImGroupActivationMode;
@@ -63,6 +65,7 @@ interface StoredBot {
   groups: Record<string, StoredImChatSettings>;
   seeded?: true;
   appMode?: BotImFeishuAppMode;
+  adminMemberIds?: string[];
 }
 
 interface StoredDocument {
@@ -80,6 +83,7 @@ export interface ImChatSettingsUpdate {
   receiveTopicVideos?: boolean;
   whoCanAsk?: FeishuGroupWhoCanAsk | null;
   trustedMemberIds?: string[] | null;
+  adminMemberIds?: string[] | null;
   guestPermission?: FeishuGroupGuestPermission | null;
   allowGuestMemory?: boolean | null;
   groupActivation?: BotImGroupActivationMode | null;
@@ -114,6 +118,7 @@ function hasContent(entry: StoredImChatSettings): boolean {
     entry.receiveTopicVideos ||
     entry.whoCanAsk !== undefined ||
     (entry.trustedMemberIds && entry.trustedMemberIds.length > 0) ||
+    (entry.adminMemberIds && entry.adminMemberIds.length > 0) ||
     entry.guestPermission !== undefined ||
     entry.allowGuestMemory !== undefined ||
     entry.groupActivation !== undefined ||
@@ -136,6 +141,9 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
   const trustedMemberIds = r.trustedMemberIds !== undefined
     ? normalizeFeishuTrustedMemberIds(r.trustedMemberIds)
     : undefined;
+  const adminMemberIds = r.adminMemberIds !== undefined
+    ? normalizeFeishuAdminMemberIds(r.adminMemberIds)
+    : undefined;
   const systemPrompt = normalizeSystemPrompt(r.systemPrompt);
   const entry: StoredImChatSettings = {
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, MAX_NAME_LENGTH) : null,
@@ -146,6 +154,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     ...(isFeishuGroupWhoCanAsk(r.whoCanAsk) ? { whoCanAsk: r.whoCanAsk } : {}),
     ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
+    ...(adminMemberIds && adminMemberIds.length > 0 ? { adminMemberIds } : {}),
     ...(isFeishuGroupGuestPermission(r.guestPermission) ? { guestPermission: r.guestPermission } : {}),
     ...(typeof r.allowGuestMemory === 'boolean' ? { allowGuestMemory: r.allowGuestMemory } : {}),
     ...(r.groupActivation === 'always' || r.groupActivation === 'mention' ? { groupActivation: r.groupActivation } : {}),
@@ -178,11 +187,14 @@ function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): Stored
     const rawAppMode = (bot as Record<string, unknown>).appMode;
     const appMode: BotImFeishuAppMode | undefined =
       rawAppMode === 'personal-agent' || rawAppMode === 'enterprise-self-built' ? rawAppMode : undefined;
-    if (Object.keys(normalized).length > 0 || seeded || appMode) {
+    const rawAdmins = (bot as Record<string, unknown>).adminMemberIds;
+    const adminMemberIds = rawAdmins !== undefined ? normalizeFeishuAdminMemberIds(rawAdmins) : [];
+    if (Object.keys(normalized).length > 0 || seeded || appMode || adminMemberIds.length > 0) {
       doc.bots[botId] = {
         groups: normalized,
         ...(seeded ? { seeded: true as const } : {}),
         ...(appMode ? { appMode } : {}),
+        ...(adminMemberIds.length > 0 ? { adminMemberIds } : {}),
       };
     }
   }
@@ -233,6 +245,7 @@ function copyEntry(entry: StoredImChatSettings): StoredImChatSettings {
     ...entry,
     route: entry.route ? { ...entry.route } : null,
     ...(entry.trustedMemberIds ? { trustedMemberIds: [...entry.trustedMemberIds] } : {}),
+    ...(entry.adminMemberIds ? { adminMemberIds: [...entry.adminMemberIds] } : {}),
   };
 }
 
@@ -305,6 +318,11 @@ export function writeImChatSettings(
     : update.trustedMemberIds === null
       ? undefined
       : normalizeFeishuTrustedMemberIds(update.trustedMemberIds);
+  const adminMemberIds = update.adminMemberIds === undefined
+    ? previous?.adminMemberIds
+    : update.adminMemberIds === null
+      ? undefined
+      : normalizeFeishuAdminMemberIds(update.adminMemberIds);
   const guestPermission = update.guestPermission === undefined
     ? previous?.guestPermission
     : update.guestPermission === null
@@ -339,6 +357,7 @@ export function writeImChatSettings(
     ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
     ...(whoCanAsk ? { whoCanAsk } : {}),
     ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
+    ...(adminMemberIds && adminMemberIds.length > 0 ? { adminMemberIds } : {}),
     ...(guestPermission ? { guestPermission } : {}),
     ...(allowGuestMemory !== undefined ? { allowGuestMemory } : {}),
     ...(groupActivation ? { groupActivation } : {}),
@@ -354,11 +373,12 @@ export function writeImChatSettings(
   if (keep) nextGroups[chatId] = next;
   else delete nextGroups[chatId];
   const bots = { ...doc.bots };
-  if (Object.keys(nextGroups).length > 0 || bot?.seeded || bot?.appMode) {
+  if (Object.keys(nextGroups).length > 0 || bot?.seeded || bot?.appMode || (bot?.adminMemberIds && bot.adminMemberIds.length > 0)) {
     bots[botId] = {
       groups: nextGroups,
       ...(bot?.seeded ? { seeded: true as const } : {}),
       ...(bot?.appMode ? { appMode: bot.appMode } : {}),
+      ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
     };
   } else delete bots[botId];
   assertWriter?.();
@@ -402,6 +422,7 @@ export function seedImChatMembers(
           groups,
           seeded: true,
           ...(bot?.appMode ? { appMode: bot.appMode } : {}),
+          ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
         },
       },
     },
@@ -422,6 +443,7 @@ function policyFromStored(
     {
       whoCanAsk: stored.whoCanAsk,
       trustedMemberIds: stored.trustedMemberIds,
+      adminMemberIds: stored.adminMemberIds,
       guestPermission: stored.guestPermission,
       allowGuestMemory: stored.allowGuestMemory,
       groupActivation: stored.groupActivation,
@@ -433,14 +455,64 @@ function policyFromStored(
   );
 }
 
+function mergeBotAdminMemberIds(
+  policy: FeishuGroupBotPolicy,
+  botAdminMemberIds: readonly string[],
+): FeishuGroupBotPolicy {
+  if (botAdminMemberIds.length === 0) return policy;
+  return {
+    ...policy,
+    adminMemberIds: normalizeFeishuAdminMemberIds([...botAdminMemberIds, ...policy.adminMemberIds]),
+  };
+}
+
+export function readFeishuAdminMemberIds(
+  botKey: string,
+  rootPath?: string,
+): string[] {
+  if (!BOT_ID_RE.test(botKey)) return [];
+  const stored = readDocument('feishu', rootPath).bots[botKey]?.adminMemberIds;
+  return stored ? [...stored] : [];
+}
+
+export function writeFeishuAdminMemberIds(
+  botKey: string,
+  adminMemberIds: string[],
+  rootPath?: string,
+  assertWriter?: () => void,
+): string[] {
+  if (!BOT_ID_RE.test(botKey)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+  const normalized = normalizeFeishuAdminMemberIds(adminMemberIds);
+  const doc = readDocumentStrict('feishu', rootPath);
+  const bot = doc.bots[botKey];
+  const groups = bot?.groups ?? {};
+  const bots = { ...doc.bots };
+  if (normalized.length > 0 || Object.keys(groups).length > 0 || bot?.seeded || bot?.appMode) {
+    bots[botKey] = {
+      groups,
+      ...(bot?.seeded ? { seeded: true as const } : {}),
+      ...(bot?.appMode ? { appMode: bot.appMode } : {}),
+      ...(normalized.length > 0 ? { adminMemberIds: normalized } : {}),
+    };
+  } else {
+    delete bots[botKey];
+  }
+  assertWriter?.();
+  writeDocument('feishu', { version: VERSION, bots }, rootPath);
+  return normalized;
+}
+
 export function readPersonalFeishuGroupBotPolicy(
   botKey: string, chatId: string, rootPath?: string,
 ): FeishuGroupBotPolicy | undefined {
   const stored = readImChatSettings('feishu', botKey, chatId, rootPath);
+  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
   if (!stored || (stored.guestPermission === undefined && stored.whoCanAsk === undefined
-    && !stored.trustedMemberIds?.length && stored.allowGuestMemory === undefined
-    && stored.groupActivation === undefined && !stored.systemPrompt && stored.summaryEnabled === undefined)) return;
-  return policyFromStored(stored);
+    && !stored.trustedMemberIds?.length && !stored.adminMemberIds?.length && stored.allowGuestMemory === undefined
+    && stored.groupActivation === undefined && !stored.systemPrompt && stored.summaryEnabled === undefined)) {
+    return botAdmins.length > 0 ? mergeBotAdminMemberIds(policyFromStored(null), botAdmins) : undefined;
+  }
+  return mergeBotAdminMemberIds(policyFromStored(stored), botAdmins);
 }
 
 export function readFeishuGroupBotPolicy(
@@ -450,7 +522,8 @@ export function readFeishuGroupBotPolicy(
   rootPath?: string,
 ): FeishuGroupBotPolicy {
   const stored = readImChatSettings('feishu', botKey, chatId, rootPath);
-  return policyFromStored(stored, fallback);
+  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
+  return mergeBotAdminMemberIds(policyFromStored(stored, fallback), botAdmins);
 }
 
 export function listFeishuGroupBotPolicies(
@@ -458,10 +531,11 @@ export function listFeishuGroupBotPolicies(
   rootPath?: string,
 ): Record<string, FeishuGroupBotPolicy> {
   const entries = listImChatSettings('feishu', botKey, rootPath);
+  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
   const out: Record<string, FeishuGroupBotPolicy> = {};
   for (const { chatId, settings } of entries) {
     if (!isImChatId('feishu', chatId)) continue;
-    out[chatId] = policyFromStored(settings);
+    out[chatId] = mergeBotAdminMemberIds(policyFromStored(settings), botAdmins);
   }
   return out;
 }
@@ -482,6 +556,7 @@ export function writeFeishuGroupBotPolicy(
   const update: ImChatSettingsUpdate = {
     whoCanAsk: merged.whoCanAsk,
     trustedMemberIds: merged.trustedMemberIds,
+    ...(patch.adminMemberIds !== undefined ? { adminMemberIds: merged.adminMemberIds } : {}),
     guestPermission: merged.guestPermission,
     allowGuestMemory: merged.allowGuestMemory,
     groupActivation: merged.groupActivation,
@@ -490,7 +565,8 @@ export function writeFeishuGroupBotPolicy(
     summaryEnabled: merged.summaryEnabled ?? false,
   };
   const saved = writeImChatSettings('feishu', botKey, chatId, update, name, rootPath, assertWriter);
-  return policyFromStored(saved);
+  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
+  return mergeBotAdminMemberIds(policyFromStored(saved), botAdmins);
 }
 
 export function readFeishuAppMode(
@@ -517,11 +593,13 @@ export function writeFeishuAppMode(
       groups,
       ...(bot?.seeded ? { seeded: true as const } : {}),
       appMode: mode,
+      ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
     };
-  } else if (Object.keys(groups).length > 0 || bot?.seeded) {
+  } else if (Object.keys(groups).length > 0 || bot?.seeded || (bot?.adminMemberIds && bot.adminMemberIds.length > 0)) {
     bots[botKey] = {
       groups,
       ...(bot?.seeded ? { seeded: true as const } : {}),
+      ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
     };
   } else {
     delete bots[botKey];

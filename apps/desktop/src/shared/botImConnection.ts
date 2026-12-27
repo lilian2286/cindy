@@ -22,6 +22,7 @@ export type FeishuGroupGuestPermission = GroupBotGuestPermission;
 export interface FeishuGroupBotPolicy {
   whoCanAsk: FeishuGroupWhoCanAsk;
   trustedMemberIds: string[];
+  adminMemberIds: string[];
   guestPermission: FeishuGroupGuestPermission;
   allowGuestMemory: boolean;
   groupActivation: BotImGroupActivationMode;
@@ -35,6 +36,7 @@ export type FeishuGroupBotPolicyPatch = Partial<FeishuGroupBotPolicy>;
 export const DEFAULT_FEISHU_GROUP_BOT_POLICY: FeishuGroupBotPolicy = {
   whoCanAsk: 'all',
   trustedMemberIds: [],
+  adminMemberIds: [],
   guestPermission: 'read-only-project',
   allowGuestMemory: false,
   groupActivation: 'mention',
@@ -42,6 +44,21 @@ export const DEFAULT_FEISHU_GROUP_BOT_POLICY: FeishuGroupBotPolicy = {
   projectDir: null,
   summaryEnabled: false,
 };
+
+export function normalizeFeishuAdminMemberIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!isFeishuOwnerOpenId(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
 
 export function normalizeFeishuTrustedMemberIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -78,6 +95,9 @@ export function normalizeFeishuGroupBotPolicy(
   const trustedMemberIds = r.trustedMemberIds !== undefined
     ? normalizeFeishuTrustedMemberIds(r.trustedMemberIds)
     : fallback.trustedMemberIds ? [...fallback.trustedMemberIds] : [];
+  const adminMemberIds = r.adminMemberIds !== undefined
+    ? normalizeFeishuAdminMemberIds(r.adminMemberIds)
+    : fallback.adminMemberIds ? normalizeFeishuAdminMemberIds(fallback.adminMemberIds) : [];
   const guestPermission = isFeishuGroupGuestPermission(r.guestPermission)
     ? r.guestPermission
     : fallback.guestPermission ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.guestPermission;
@@ -101,12 +121,13 @@ export function normalizeFeishuGroupBotPolicy(
     ? r.summaryEnabled
     : fallback.summaryEnabled ?? false;
   const settings = normalizeExternalGroupBotSettings({
-    whoCanAsk, trustedMemberIds, guestPermission, allowGuestMemory, activationMode: groupActivation,
+    whoCanAsk, trustedMemberIds, adminMemberIds, guestPermission, allowGuestMemory, activationMode: groupActivation,
     projectMode: projectDir ? 'project' : 'follow', projectDir,
   });
   return {
     whoCanAsk: settings.whoCanAsk,
     trustedMemberIds: settings.trustedMemberIds,
+    adminMemberIds: normalizeFeishuAdminMemberIds(settings.adminMemberIds ?? adminMemberIds),
     guestPermission: settings.guestPermission,
     allowGuestMemory: settings.allowGuestMemory,
     groupActivation: settings.activationMode,
@@ -179,6 +200,7 @@ export interface BotImConnectionRecord {
   createdAt: number;
   service?: BotImFeishuService;
   feishuAppMode?: BotImFeishuAppMode;
+  feishuAdminMemberIds?: string[];
   botContextId: string | null;
   groupActivation?: Record<string, 'always'>;
   feishuGroupPolicies?: Record<string, FeishuGroupBotPolicy>;

@@ -11,7 +11,6 @@ import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthoriza
 import { withBotProfileLocks } from '../../maker-ipc/botProfileLock';
 import { throwIpcError } from '../../utils/ipcValidate';
 import {
-  normalizeFeishuGroupBotPolicy,
   type BotImChannel,
   type BotImConnectionAddInput,
   type BotImConnectionAddResult,
@@ -29,8 +28,10 @@ import { feishuBotGroups } from '../feishu/groupList';
 import {
   feishuConnectionSettingsKey,
   listFeishuGroupBotPolicies,
+  readFeishuAdminMemberIds,
   readFeishuAppMode,
   readFeishuGroupBotPolicy,
+  writeFeishuAdminMemberIds,
   writeFeishuGroupBotPolicy,
 } from './chatSettingsStore';
 import {
@@ -334,15 +335,19 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     if (record.channel === 'feishu') {
       const settingsKey = feishuConnectionSettingsKey(record.id);
       let feishuAppMode = record.feishuAppMode;
+      let feishuAdminMemberIds = record.feishuAdminMemberIds;
       let feishuGroupPolicies = record.feishuGroupPolicies;
       try {
         feishuAppMode ??= readFeishuAppMode(settingsKey);
+        const storedAdmins = readFeishuAdminMemberIds(settingsKey);
+        if (storedAdmins.length > 0) feishuAdminMemberIds = storedAdmins;
         const storedPolicies = listFeishuGroupBotPolicies(settingsKey);
         if (Object.keys(storedPolicies).length > 0) feishuGroupPolicies = storedPolicies;
       } catch {
       }
       return connectionViewOf(record, instances.get(record.id)?.transport, {
         ...(feishuAppMode ? { feishuAppMode } : {}),
+        ...(feishuAdminMemberIds ? { feishuAdminMemberIds } : {}),
         ...(feishuGroupPolicies ? { feishuGroupPolicies } : {}),
       });
     }
@@ -718,7 +723,11 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     const groups: BotImConnectionGroup[] = Array.from(byId.entries()).map(([chatId, meta]) => {
       const activationFallback = record.groupActivation?.[chatId];
       const policy = storedPolicies[chatId]
-        ?? normalizeFeishuGroupBotPolicy({}, activationFallback ? { groupActivation: activationFallback } : {});
+        ?? readFeishuGroupBotPolicy(
+          feishuConnectionSettingsKey(id),
+          chatId,
+          activationFallback ? { groupActivation: activationFallback } : {},
+        );
       const activation = policy.groupActivation;
       return {
         chatId,
@@ -752,16 +761,29 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     if (live) live.record = updated;
     if (updated.channel === 'feishu') {
       const settingsKey = feishuConnectionSettingsKey(id);
-      const current = readFeishuGroupBotPolicy(settingsKey, chatId);
       writeFeishuGroupBotPolicy(
         settingsKey,
         chatId,
-        { ...current, ...(options?.policy ?? {}), groupActivation: nextMode },
+        { ...(options?.policy ?? {}), groupActivation: nextMode },
         options?.chatName ?? null,
       );
       broadcastChanged();
     }
     log.info(`bot im connection ${id}: group ${chatId.slice(-6)} activation=${nextMode}`);
+    return listBotImConnectionGroups(id);
+  }
+
+  async function setBotImConnectionFeishuAdmins(
+    id: string,
+    adminMemberIds: string[],
+  ): Promise<BotImConnectionGroupsPayload> {
+    const existing = readBotImConnection(id);
+    if (!existing) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+    if (existing.channel !== 'feishu') throwIpcError('INVALID_PARAMS', 'feishu connection required');
+    ports.assertWritable('feishu');
+    const saved = writeFeishuAdminMemberIds(feishuConnectionSettingsKey(id), adminMemberIds);
+    broadcastChanged();
+    log.info(`bot im connection ${id}: feishu admins updated (${saved.length})`);
     return listBotImConnectionGroups(id);
   }
 
@@ -871,7 +893,8 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     assertBotImConnectionAddable: guard(assertBotImConnectionAddable), addBotImConnection: guard(addBotImConnection),
     listTeammateIMessageGroups, configureTeammateIMessageGroup: guard(configureTeammateIMessageGroup),
     getBotIMessageConfig, updateBotIMessageConfig: guard(updateBotIMessageConfig),
-    listBotImConnectionGroups, setBotImConnectionGroupMode: guard(setBotImConnectionGroupMode), listBotImDiscordChannels,
+    listBotImConnectionGroups, setBotImConnectionGroupMode: guard(setBotImConnectionGroupMode),
+    setBotImConnectionFeishuAdmins: guard(setBotImConnectionFeishuAdmins), listBotImDiscordChannels,
     setBotImDiscordChannelAccess: guard(setBotImDiscordChannelAccess),
     setBotImFeishuReplySetting: guard(setBotImFeishuReplySetting), removeBotImConnection: guard(removeBotImConnection),
     setWechatCompanionBinding: guard(setWechatCompanionBinding), removeBotImConnectionsForBot: guard(removeBotImConnectionsForBot),

@@ -8,6 +8,7 @@ import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 import {
   DEFAULT_FEISHU_GROUP_BOT_POLICY,
   isBotImGroupChatId,
+  normalizeFeishuAdminMemberIds,
   normalizeFeishuGroupBotPolicy,
   normalizeFeishuTrustedMemberIds,
   type FeishuGroupBotPolicy,
@@ -16,9 +17,11 @@ import {
   __testing as chatSettingsTesting,
   feishuConnectionSettingsKey,
   listFeishuGroupBotPolicies,
+  readFeishuAdminMemberIds,
   readFeishuAppMode,
   readFeishuGroupBotPolicy,
   readPersonalFeishuGroupBotPolicy,
+  writeFeishuAdminMemberIds,
   writeImChatSettings,
   writeFeishuAppMode,
   writeFeishuGroupBotPolicy,
@@ -29,12 +32,13 @@ import {
 } from '../../shared/turnRunner';
 import { buildFeishuAdapter, desktopFeishuAdapterPorts } from '../adapter';
 import { buildFeishuAdapterCore, feishuGroupPolicyReader } from '../adapterCore';
-import { isFeishuGroupScopeCurrent } from '../groupRuntime';
+import { createFeishuGroupRuntime, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, noteFeishuGroupRuntimeStarted } from '../groupRuntime';
 import {
   createFeishuGroupTurnPermissionPolicy,
   isFeishuGroupMemberAllowed,
   isNonStallingFeishuGroupTier,
   resolveFeishuGroupExecutionHandoff,
+  resolveFeishuGroupTurn,
   setFeishuExecutionPolicyAdapter,
 } from '../permissionPolicy';
 
@@ -54,6 +58,7 @@ describe('botImConnection Feishu group helpers', () => {
       normalizeFeishuGroupBotPolicy({
         whoCanAsk: 'trusted',
         trustedMemberIds: ['ou_a', 'ou_a', 'ou_b'],
+        adminMemberIds: [' ou_admin1 ', 'ou_admin1', 'invalid_id', 'ou_admin2'],
         guestPermission: 'read-only-project',
         allowGuestMemory: true,
         groupActivation: 'always',
@@ -63,6 +68,7 @@ describe('botImConnection Feishu group helpers', () => {
     ).toEqual({
       whoCanAsk: 'trusted',
       trustedMemberIds: ['ou_a', 'ou_b'],
+      adminMemberIds: ['ou_admin1', 'ou_admin2'],
       guestPermission: 'read-only-project',
       allowGuestMemory: true,
       groupActivation: 'always',
@@ -70,6 +76,7 @@ describe('botImConnection Feishu group helpers', () => {
       projectDir: null,
       summaryEnabled: true,
     });
+    expect(normalizeFeishuAdminMemberIds(['ou_ok', 'bad', 'ou_ok', 'oc_chat'])).toEqual(['ou_ok']);
   });
 });
 
@@ -441,5 +448,126 @@ describe('Feishu adapter ambient reply judge and per-group system prompt', () =>
     };
     expect(await adapter.ambientTurnGate?.(ambientEvent({ speaker: { id: 'ou_bob', name: 'Bob', isOwner: false } }))).toBe('skip');
     expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('applies connection-level Feishu admins globally across all groups, keeps non-admins restricted, isolates runtimes, and revokes globally', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-feishu-admin-'));
+    chatSettingsTesting.resetCache();
+    try {
+      const key = feishuConnectionSettingsKey('conn-admin');
+      const savedAdmins = writeFeishuAdminMemberIds(
+        key,
+        ['ou_admin_alice', 'not_valid_id', 'ou_admin_alice'],
+        tmpDir,
+      );
+      expect(savedAdmins).toEqual(['ou_admin_alice']);
+      expect(readFeishuAdminMemberIds(key, tmpDir)).toEqual(['ou_admin_alice']);
+
+      const saved = writeFeishuGroupBotPolicy(
+        key,
+        'oc_team_room',
+        {
+          whoCanAsk: 'all',
+          guestPermission: 'chat',
+        },
+        'Ops Group',
+        tmpDir,
+      );
+      expect(saved.adminMemberIds).toEqual(['ou_admin_alice']);
+      expect(readFeishuGroupBotPolicy(key, 'oc_team_room', {}, tmpDir).adminMemberIds).toEqual(['ou_admin_alice']);
+      expect(readFeishuGroupBotPolicy(key, 'oc_brand_new_group', {}, tmpDir).adminMemberIds).toEqual(['ou_admin_alice']);
+
+      const adminHandoff = resolveFeishuGroupExecutionHandoff({
+        chatId: 'oc_team_room',
+        senderId: 'ou_admin_alice',
+        isOwner: false,
+        policy: saved,
+      });
+      const memberHandoff = resolveFeishuGroupExecutionHandoff({
+        chatId: 'oc_team_room',
+        senderId: 'ou_regular_bob',
+        isOwner: false,
+        policy: saved,
+      });
+      expect(adminHandoff.tier).toBe('same-as-owner');
+      expect(adminHandoff.toolAccess).toBe('owner-equivalent');
+      expect(memberHandoff.tier).toBe('chat');
+      expect(memberHandoff.toolAccess).toBe('no-tools');
+
+      const adminTurn = resolveFeishuGroupTurn({
+        policy: saved,
+        senderId: 'ou_admin_alice',
+        isOwner: false,
+        sessionId: 'sess-1',
+        taskPermissionMode: 'bypassPermissions',
+        projectDir: '/repo',
+      });
+      const memberTurn = resolveFeishuGroupTurn({
+        policy: saved,
+        senderId: 'ou_regular_bob',
+        isOwner: false,
+        sessionId: 'sess-1',
+        taskPermissionMode: 'bypassPermissions',
+        projectDir: '/repo',
+      });
+      expect(adminTurn.toolsDisabled).toBe(false);
+      expect(adminTurn.readOnlyTools).toBe(false);
+      expect(adminTurn.effectivePermissionMode).toBe('bypassPermissions');
+      expect(memberTurn.toolsDisabled).toBe(true);
+      expect(memberTurn.effectivePermissionMode).toBe('ask');
+
+      const makeRuntime = (respondent: string, turn: ReturnType<typeof resolveFeishuGroupTurn>) => ({
+        sessionId: 'sess-1',
+        companionId: 'bot-1',
+        policy: saved,
+        turn,
+        scope: {
+          channel: 'feishu' as const,
+          im: fakeFeishuIm(),
+          botId: 'cli_app',
+          chatId: 'oc_team_room',
+          threadId: '',
+          laneUserId: 'g/oc_team_room',
+          triggerMessageId: 'om_trigger_1',
+          companion: true,
+          chatKind: 'group' as const,
+          respondent,
+          requesterIsOwner: false,
+        },
+      });
+      const fakeSession = { id: 'sess-1', readOnlyTools: false, workDir: '/repo' } as never;
+      const adminRt = makeRuntime('ou_admin_alice', adminTurn);
+      const memberRt = makeRuntime('ou_regular_bob', memberTurn);
+      await createFeishuGroupRuntime(adminRt, async () => {
+        noteFeishuGroupRuntimeStarted('sess-1');
+        return fakeSession;
+      });
+      expect(matchesFeishuGroupRuntime(fakeSession, adminRt)).toBe(true);
+      expect(matchesFeishuGroupRuntime(fakeSession, memberRt)).toBe(false);
+
+      writeFeishuGroupBotPolicy(key, 'oc_team_room', { summaryEnabled: true }, 'Ops Group', tmpDir);
+      writeFeishuAdminMemberIds(key, [], tmpDir);
+      const afterRevoke = readFeishuGroupBotPolicy(key, 'oc_team_room', {}, tmpDir);
+      expect(afterRevoke.adminMemberIds).toEqual([]);
+      expect(readFeishuGroupBotPolicy(key, 'oc_brand_new_group', {}, tmpDir).adminMemberIds).toEqual([]);
+      expect(
+        resolveFeishuGroupExecutionHandoff({
+          chatId: 'oc_team_room',
+          senderId: 'ou_admin_alice',
+          isOwner: false,
+          policy: afterRevoke,
+        }).tier,
+      ).toBe('chat');
+      expect(
+        isFeishuGroupMemberAllowed(
+          { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, whoCanAsk: 'trusted', trustedMemberIds: [], adminMemberIds: ['ou_admin_alice'] },
+          'ou_admin_alice',
+          false,
+        ),
+      ).toBe(true);
+    } finally {
+      chatSettingsTesting.resetCache();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

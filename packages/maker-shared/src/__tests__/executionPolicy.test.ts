@@ -21,7 +21,9 @@ import {
   evaluateMessageSourcePolicy,
   evaluateTaskActionPolicy,
   evaluateTurnExecutionPolicy,
+  isExternalGroupAdminMember,
   isSealedExecutionSubject,
+  resolveExternalGroupAccess,
   resolveHostExecutionSubject,
   type ExecutionCapability,
   type ExecutionSubject,
@@ -52,6 +54,88 @@ describe('external group governance', () => {
         toolsDisabled: guestPermission === 'chat', readOnlyTools: guestPermission === 'read-only-project',
       });
     }
+  });
+
+  it('elevates listed adminMemberIds to same-as-owner computer actions while keeping non-admins restricted and preserving super-admin boundaries', async () => {
+    const settings = {
+      whoCanAsk: 'all' as const,
+      guestPermission: 'chat' as const,
+      adminMemberIds: ['ou_admin_1'],
+      allowGuestMemory: false,
+    };
+
+    expect(isExternalGroupAdminMember(settings, 'ou_admin_1')).toBe(true);
+    expect(isExternalGroupAdminMember(settings, 'ou_member_2')).toBe(false);
+    expect(resolveExternalGroupAccess(settings, 'ou_admin_1', false)).toBe('same-as-owner');
+    expect(resolveExternalGroupAccess(settings, 'ou_member_2', false)).toBe('chat');
+
+    const adminSubject = adaptExternalImGroupToExecutionSubject({
+      settings,
+      senderId: 'ou_admin_1',
+      isBoundUser: false,
+      projectDir: '/repo',
+    });
+    expect(adminSubject.zone).toBe('external');
+    expect(evaluateGroupExecutionPolicy(adminSubject)).toEqual({
+      admitted: true,
+      toolsDisabled: false,
+      readOnlyTools: false,
+      allowGuestMemory: false,
+      projectDir: '/repo',
+    });
+    expect(evaluateTurnExecutionPolicy(adminSubject, { taskPermissionMode: 'bypassPermissions' })).toMatchObject({
+      zone: 'external',
+      effectivePermissionMode: 'bypassPermissions',
+      hardDenyDestructive: false,
+      attachTurnPolicy: false,
+    });
+    expect(evaluateTurnExecutionPolicy(adminSubject, { taskPermissionMode: 'auto' })).toMatchObject({
+      zone: 'external',
+      effectivePermissionMode: 'auto',
+      hardDenyDestructive: false,
+      forceConfirmProfile: 'guest-memory-only',
+    });
+    expect(evaluateCapabilityPolicy(adminSubject, 'workspaceWrite').allowed).toBe(true);
+    expect(evaluateCapabilityPolicy(adminSubject, 'teammateManagement').allowed).toBe(false);
+    expect(evaluateCapabilityPolicy(adminSubject, 'taskActions').allowed).toBe(false);
+    expect(evaluateCapabilityPolicy(adminSubject, 'crossSession').allowed).toBe(false);
+    expect(evaluateCapabilityPolicy(adminSubject, 'outboundIm').allowed).toBe(false);
+    expect(await evaluateGroupToolCall(adminSubject, 'Bash', { command: 'ls' }, async () => true)).toBe('defer');
+    expect(await evaluateGroupToolCall(adminSubject, 'memory_write', { filename: 'MEMORY.md' }, async () => true)).toBe('deny');
+
+    const regularSubject = adaptExternalImGroupToExecutionSubject({
+      settings,
+      senderId: 'ou_member_2',
+      isBoundUser: false,
+      projectDir: '/repo',
+    });
+    expect(evaluateGroupExecutionPolicy(regularSubject)).toEqual({
+      admitted: true,
+      toolsDisabled: true,
+      readOnlyTools: false,
+      allowGuestMemory: false,
+      projectDir: undefined,
+    });
+    expect(await evaluateGroupToolCall(regularSubject, 'Bash', { command: 'ls' }, async () => true)).toBe('deny');
+
+    const trustedOnlySettings = {
+      whoCanAsk: 'trusted' as const,
+      trustedMemberIds: ['ou_trusted_reader'],
+      adminMemberIds: ['ou_admin_1'],
+      guestPermission: 'read-only-project' as const,
+    };
+    expect(resolveExternalGroupAccess(trustedOnlySettings, 'ou_admin_1', false)).toBe('same-as-owner');
+    expect(resolveExternalGroupAccess(trustedOnlySettings, 'ou_trusted_reader', false)).toBe('read-only-project');
+    expect(resolveExternalGroupAccess(trustedOnlySettings, 'ou_stranger', false)).toBeNull();
+
+    const pluginAdmin = adaptPluginImGroupToExecutionSubject({
+      settings,
+      senderId: 'ou_admin_1',
+      isBoundUser: false,
+      allowGroupPluginTools: true,
+      projectDir: '/repo',
+    });
+    expect(evaluateGroupExecutionPolicy(pluginAdmin).toolsDisabled).toBe(true);
   });
 
   it('freezes trusted admission per turn and never upgrades a guest to self', async () => {
