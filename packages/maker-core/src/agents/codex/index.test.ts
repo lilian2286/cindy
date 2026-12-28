@@ -3047,6 +3047,59 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it('dispatches only the current Feishu input through the isolated group reader', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-guest-query-'));
+    tempRoots.push(workspace);
+    let enabled: (() => boolean) | undefined;
+    const agent = new CodexAgent(createDeps({}, {
+      registerCodexTextOnlyPolicy: (_id, disabled, read) => {
+        enabled = () => disabled() && !!read?.();
+        return () => {};
+      },
+    }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ConfigRead) return { config: {} };
+      if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+      if (method === Method.SkillsList) return { data: [] };
+      if (method === Method.TurnStart) return { turn: { id: 'guest-turn' } };
+    }, { userAgent: 'mock-codex/0.180.0', codexProxyActive: true });
+    const handle = await agent.startSession({
+      sessionId: 'guest', model: 'gpt-5.5', workingDir: workspace, readOnlyTools: true, feishuGuestRead: true,
+      botRuntimeProfile: { botId: 'bot', profileVersion: 1,
+        skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        mcpPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        toolsetPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+      },
+    });
+    try {
+      expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1]).toMatchObject({
+        permissions: 'cindy-review-readonly', approvalPolicy: 'never', dynamicTools: [{ name: 'cindy_group_read' }],
+        config: { 'features.shell_tool': false, 'features.code_mode': false },
+      });
+      const guestRead = vi.fn(async () => 'shared');
+      expect(enabled?.()).toBe(false);
+      await handle.send({ type: 'user', content: '给我介绍目前的项目中哪些系统有红点规则' }, {
+        toolsDisabled: true, [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'im', channel: 'feishu', taskId: 'om_1' }, guestRead },
+      });
+      expect(enabled?.()).toBe(true);
+      const handlers = host.getThreadHandlers()!;
+      const call = (changes = {}) => handlers.dynamicToolCall!({
+        threadId: handle.id, turnId: 'guest-turn', callId: 'request', namespace: null, tool: 'cindy_group_read',
+        arguments: { source: 'wiki', action: 'search', query: '红点' }, ...changes,
+      }, { requestId: 'request' });
+      for (const other of [{ namespace: 'external' }, { tool: 'exec_command' }, { tool: 'cindy_request_worktree' }, { tool: 'read_file' }]) {
+        await expect(call(other)).resolves.toMatchObject({ success: false });
+      }
+      await expect(call()).resolves.toMatchObject({ success: true, contentItems: [{ text: 'shared' }] });
+      handlers.turnCompleted!({ threadId: handle.id, turn: { id: 'guest-turn', status: 'completed' } } as never);
+      await expect(call()).resolves.toMatchObject({ success: false });
+      await handle.send({ type: 'user', content: 'hello' }, { toolsDisabled: true });
+      expect(enabled?.()).toBe(false);
+      await expect(call()).resolves.toMatchObject({ success: false });
+      expect(guestRead).toHaveBeenCalledOnce();
+    } finally { await handle.close(); }
+  });
+
   it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query without widening Codex permissions', async mode => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);

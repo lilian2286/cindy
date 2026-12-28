@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Session } from '@cindy/maker-core';
+import { evaluateFeishuGuestReads } from '@cindy/maker-shared/execution-policy';
 import type { FeishuGroupBotPolicy } from '../../../shared/botImConnection.js';
 import { parseLaneRouteKey, companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute.js';
 import type { ChannelToolScope } from '../shared/channelToolScope.js';
@@ -25,7 +26,18 @@ function runtimeKey(group: FeishuGroupRuntime) {
   const tier = group.turn.subject.zone === 'external' ? group.turn.subject.policy.tier : 'self';
   return JSON.stringify([group.companionId, group.scope.botId, group.scope.chatId,
     group.turn.sessionOptions, group.turn.effectivePermissionMode, tier,
-    group.policy.guestPermission, group.turn.allowGuestMemory, group.policy.systemPrompt, group.policy.guestWiki]);
+    group.policy.guestPermission, group.turn.allowGuestMemory, group.policy.systemPrompt, group.policy.guestWiki,
+    group.policy.guestProjects, group.policy.projectDir, !!guestReadScope(group)]);
+}
+
+export function guestReadScope(group: FeishuGroupRuntime) {
+  const { scope, turn, companionId } = group;
+  if (!companionId || !scope.companion || scope.chatKind !== 'group' || !scope.respondent
+    || scope.requesterIsOwner || !scope.assertCurrent || !scope.readGroupPolicy
+    || turn.subject.sessionId !== group.sessionId || !turn.admitted) return;
+  return evaluateFeishuGuestReads(turn.subject, {
+    companionId, appId: scope.botId, chatId: scope.chatId,
+  }, scope.respondent);
 }
 
 export function readChannelGroupPolicy(botId: string, sessionId: string, routeKey: string) {
@@ -37,6 +49,7 @@ export function readChannelGroupPolicy(botId: string, sessionId: string, routeKe
     || (lane.threadId ?? '') !== group.scope.threadId) throw new Error('IM group route changed');
   return {
     ...group.policy, senderId: group.scope.respondent, projectDir: group.turn.projectDir,
+    feishuGuestRead: !!guestReadScope(group),
     systemPrompt: group.policy.systemPrompt ?? undefined,
   };
 }

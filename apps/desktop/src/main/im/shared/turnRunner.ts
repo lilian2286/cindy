@@ -27,7 +27,8 @@ import {
   resolveFeishuGroupExecutionHandoff,
 } from '../feishu/permissionPolicy.js';
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../shared/botImConnection';
-import { createFeishuGroupRuntime, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
+import { createFeishuGroupRuntime, guestReadScope, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
+import { prepareGuestRead } from '../feishu/guestRead.js';
 import { feishuGuestWikiContext } from '../feishu/guestWiki.js';
 import { imChatSource } from './chatSources.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
@@ -1230,9 +1231,13 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'guest_policy_missing' };
       }
       if (policy) {
+        const companionId = target.botOwned?.botId;
         const snapshot = JSON.stringify(policy);
         const turn = resolveFeishuGroupTurn({
           policy, senderId: feishuScope.respondent, isOwner: false, sessionId: target.row.id,
+          feishuCompanion: target.botOwned ? {
+            appId: botContextId, chatId: feishuScope.chatId, companionId: target.botOwned.botId,
+          } : undefined,
           taskId: userMessageId, taskPermissionMode: target.row.permissionMode, guestCapped,
           projectDir: target.row.workspaceKind === 'project' ? target.row.workingDir : undefined,
         });
@@ -1242,6 +1247,9 @@ export function createTurnRunner(
         }
         const scope = { ...feishuScope, requesterIsOwner: false, groupSubject: turn.subject, assertCurrent: () => {
           feishuScope.assertCurrent?.();
+          if (companionId && companionBotIdFor(botContextId, userId) !== companionId) {
+            throw new Error('IM companion binding changed');
+          }
           if (JSON.stringify(readPolicy()) !== snapshot) throw new Error('IM group policy changed');
         } };
         groupRuntime = { sessionId: target.row.id, companionId: target.botOwned?.botId, policy, turn, scope };
@@ -1877,7 +1885,9 @@ export function createTurnRunner(
     );
     turn.requesterIsOwner = effectiveRequesterIsOwner;
     turn.botContextId = botContextId;
-    const channelNote = withFeishuGroupCapabilities(args.channelNoteSource, groupRuntime);
+    const reads = groupRuntime && !args.protectedContent && state.makerSession.agentKind === 'codex'
+      && groupRuntime.scope.triggerMessageId === userMessageId ? guestReadScope(groupRuntime) : undefined;
+    const channelNote = withFeishuGroupCapabilities(args.channelNoteSource, groupRuntime, reads);
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
@@ -2225,6 +2235,19 @@ export function createTurnRunner(
     };
   }
 
+  function guestReadForSend(state: SessionState, item: QueuedSend) {
+    const group = item.groupRuntime;
+    const session = state.makerSession;
+    if (!group || item.protectedContent || session.agentKind !== 'codex' || !session.readOnlyTools) return;
+    const identity = { sessionId: item.rowId, sessionInstanceId: session.instanceId };
+    const account = captureImAccountGeneration();
+    return prepareGuestRead(group, item.turn.userMessageId ?? undefined, () =>
+      account !== null && isImAccountGenerationCurrent(account) && sessionStates.get(item.rowId) === state
+      && state.makerSession === session && !state.disposalIntent && !item.turn.done && !item.turn.stopRequested
+      && readChannelToolScope(identity) === group.scope && !!group.scope.inputClientId
+      && group.scope.inputClientId === item.prePersistedUserMessage?.clientId);
+  }
+
   async function prepareGroupDispatch(
     state: SessionState, userId: string, item: QueuedSend,
   ): Promise<{ toolsDisabled?: boolean; turnPermissionPolicy?: TurnPermissionPolicy }> {
@@ -2497,7 +2520,7 @@ export function createTurnRunner(
 
       await beginChunkedReply(item.turn);
 
-      if (!item.wikiPrepared && !item.protectedContent && item.groupRuntime?.policy.guestWiki) {
+      if (state.makerSession.agentKind !== 'codex' && !item.wikiPrepared && !item.protectedContent && item.groupRuntime?.policy.guestWiki) {
         const note = await feishuGuestWikiContext(
           item.groupRuntime, item.text, item.turn.userMessageId ?? undefined,
           () => sessionStates.get(rowId) === state && !state.disposalIntent && !item.turn.done && !item.turn.stopRequested,
@@ -2639,6 +2662,7 @@ export function createTurnRunner(
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
+          guestRead: guestReadForSend(state, item),
           rawChannelText: item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
@@ -5836,6 +5860,7 @@ export function createTurnRunner(
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
+          guestRead: guestReadForSend(state, item),
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },

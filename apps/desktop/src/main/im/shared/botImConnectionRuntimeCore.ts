@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createBotImConnectionAdd } from './botImConnectionAddCore';
 import { BLUEBUBBLES_SECRET_KEYS } from '@cindy/im';
+import { normalizeFeishuGuestProjects, normalizeFeishuGuestWiki } from '@cindy/maker-shared/execution-policy';
 
 import type { TeammateGroupBinding, TeammateGroupRequest } from '@cindy/mcps';
 import type { FeishuIM } from '@cindy/im';
@@ -62,6 +63,40 @@ import { readPersonalChannelChoice } from './personalChannelStore';
 import type { WechatChannelSettingsState } from '../wechat/channelSettings';
 
 export type { BotImTransportInstance };
+
+export function readGuestSourcePatch(raw: Record<string, unknown>): FeishuGroupBotPolicyPatch {
+  const { guestProjectRoots, guestWikiSpaces } = raw;
+  const patch: FeishuGroupBotPolicyPatch = {};
+  if (guestProjectRoots !== undefined) {
+    if (!Array.isArray(guestProjectRoots) || guestProjectRoots.length > 12
+      || !guestProjectRoots.every(root => typeof root === 'string')) throwIpcError('INVALID_PARAMS', 'Invalid project selection');
+    patch.guestProjectRoots = guestProjectRoots;
+  }
+  if (guestWikiSpaces !== undefined) {
+    if (guestWikiSpaces !== 'off' && guestWikiSpaces !== 'inherit' && guestWikiSpaces !== 'all'
+      && !Array.isArray(guestWikiSpaces)) throwIpcError('INVALID_PARAMS', 'Invalid Wiki selection');
+    patch.guestWikiSpaces = guestWikiSpaces;
+  }
+  return patch;
+}
+
+function bindGuestSources(record: BotImConnectionRecord | null, chatId: string, patch?: FeishuGroupBotPolicyPatch) {
+  if (!patch || (patch.guestProjectRoots === undefined && patch.guestWikiSpaces === undefined)) return patch;
+  if (!record || record.channel !== 'feishu' || record.service === 'lark') throwIpcError('INVALID_PARAMS', 'Feishu connection required');
+  const binding = { appId: record.botContextId, companionId: record.botId, chatId };
+  const next = { ...patch };
+  if (patch.guestProjectRoots !== undefined) {
+    next.projectDir = null;
+    next.guestProjects = normalizeFeishuGuestProjects({ ...binding, roots: patch.guestProjectRoots });
+    if (!next.guestProjects) throwIpcError('INVALID_PARAMS', 'Invalid group project selection');
+  }
+  const spaces = patch.guestWikiSpaces;
+  if (spaces !== undefined && spaces !== 'inherit' && spaces !== 'off') {
+    next.guestWiki = normalizeFeishuGuestWiki({ ...binding, spaces });
+    if (!next.guestWiki) throwIpcError('INVALID_PARAMS', 'Invalid group Wiki selection');
+  }
+  return next;
+}
 
 export interface BotImSettingsIdentity {
   telegramToken: string | null;
@@ -728,6 +763,16 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
           chatId,
           activationFallback ? { groupActivation: activationFallback } : {},
         );
+      const matches = (grant: { appId: string; companionId: string; chatId: string }) =>
+        grant.appId === record.botContextId && grant.companionId === record.botId && grant.chatId === chatId;
+      if (policy.guestProjects && !matches(policy.guestProjects)) {
+        delete policy.guestProjects;
+        policy.projectDir = null;
+      }
+      if (policy.guestWiki && !matches(policy.guestWiki)) {
+        delete policy.guestWiki;
+        policy.guestWikiMode = 'off';
+      }
       const activation = policy.groupActivation;
       return {
         chatId,
@@ -749,7 +794,8 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     const existing = readBotImConnection(id);
     ports.assertWritable(existing?.channel);
     const transport = instances.get(id)?.transport;
-    const nextMode = options?.policy?.groupActivation ?? mode;
+    const policy = bindGuestSources(existing, chatId, options?.policy);
+    const nextMode = policy?.groupActivation ?? mode;
     const updated = await setBotImConnectionGroupActivation(
       id,
       chatId,
@@ -764,7 +810,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       writeFeishuGroupBotPolicy(
         settingsKey,
         chatId,
-        { ...(options?.policy ?? {}), groupActivation: nextMode },
+        { ...policy, groupActivation: nextMode },
         options?.chatName ?? null,
       );
       broadcastChanged();

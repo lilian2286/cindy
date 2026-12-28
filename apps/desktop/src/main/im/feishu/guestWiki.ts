@@ -1,10 +1,11 @@
 import { assertSealedExecutionSubject, type FeishuGuestWiki } from '@cindy/maker-shared/execution-policy';
 import type { FeishuGroupRuntime } from './groupRuntime.js';
+import { cleanGuestWikiText, guestWikiReference, guestWikiSpaceAllowed } from './guestWikiReader.js';
 
 type Entry = Record<string, unknown>;
 type Query = { kind: 'wiki' | 'docx'; token: string } | { kind: 'titles'; terms: string[]; listSpaces: boolean };
 type Read = (path: string, params?: Entry) => Promise<Entry>;
-type Page = { title: string; space: string; url?: string; text?: string };
+type Page = { title: string; space: string; url?: string; text?: string; createdAt?: string; updatedAt?: string };
 type Result = { spaces: string[]; pages: Page[]; incomplete: boolean; notice?: string };
 const wikiBase = '/open-apis/wiki/v2/spaces';
 const validToken = /^[a-zA-Z0-9]{6,96}$/;
@@ -14,10 +15,6 @@ const maxWaitMs = 8000;
 
 function entry(value: unknown): Entry {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Entry : {};
-}
-
-function label(value: unknown, limit = 120): string {
-  return typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, limit) : '';
 }
 
 function queryFor(input: string): Query | undefined {
@@ -33,27 +30,15 @@ function queryFor(input: string): Query | undefined {
   return { kind: 'titles', terms, listSpaces: !terms.length && !/文档|文件|页面|内容|目录|资料/.test(text) };
 }
 
-function allowed(spaceId: unknown, grant: FeishuGuestWiki): spaceId is string {
-  return typeof spaceId === 'string' && /^[1-9][0-9]{0,23}$/.test(spaceId)
-    && (grant.spaces === 'all' || grant.spaces.includes(spaceId));
-}
-
-function originalNode(node: Entry, grant: FeishuGuestWiki) {
-  return allowed(node.space_id, grant) && node.node_type === 'origin'
-    && (!node.origin_space_id || node.origin_space_id === '0' || node.origin_space_id === node.space_id)
-    && typeof node.node_token === 'string' && validToken.test(node.node_token);
-}
-
-function reference(node: Entry, space: string): Page {
-  const url = typeof node.url === 'string'
-    ? node.url.match(/^https:\/\/(?:[a-z0-9-]+\.)*feishu\.cn\/wiki\/([A-Za-z0-9]+)(?=[?#]|$)/i) : null;
-  return { title: label(node.title), space, ...(url && url[1] === node.node_token ? { url: url[0] } : {}) };
+function reference(ref: NonNullable<ReturnType<typeof guestWikiReference>>, space: string): Page {
+  const { title, url, createdAt, updatedAt } = ref;
+  return { title, space, url, createdAt, updatedAt };
 }
 
 async function readPage(node: Entry, page: Page, read: Read) {
   if (node.obj_type !== 'docx' || typeof node.obj_token !== 'string' || !validToken.test(node.obj_token)) return;
   const data = await read('/open-apis/docx/v1/documents/' + node.obj_token + '/raw_content');
-  page.text = label(data.content, 4800);
+  page.text = cleanGuestWikiText(data.content, 4800);
 }
 
 async function lookup(grant: FeishuGuestWiki, query: Query, result: Result, read: Read) {
@@ -62,11 +47,12 @@ async function lookup(grant: FeishuGuestWiki, query: Query, result: Result, read
     const node = entry(data.node);
     const exact = query.kind === 'wiki' ? node.node_token === query.token
       : node.obj_type === 'docx' && node.obj_token === query.token;
-    if (!exact || !originalNode(node, grant)) {
+    const ref = guestWikiReference(grant, node);
+    if (!exact || !ref) {
       result.notice = '该链接不在本群可读取的知识库范围内，或不是原始知识库页面。';
       return;
     }
-    const page = reference(node, '');
+    const page = reference(ref, '');
     result.pages.push(page);
     await readPage(node, page, read);
     if (!page.text) result.notice = '当前仅能读取新版飞书文档正文。';
@@ -80,14 +66,15 @@ async function lookup(grant: FeishuGuestWiki, query: Query, result: Result, read
     const data = await read(wikiBase, { page_size: 50, ...(cursor ? { page_token: cursor } : {}) });
     for (const raw of Array.isArray(data.items) ? data.items : []) {
       const space = entry(raw);
-      if (!allowed(space.space_id, grant)) continue;
+      if (!guestWikiSpaceAllowed(grant, space.space_id)) continue;
       if (queue.some(item => item.id === space.space_id)) continue;
-      const name = label(space.name);
+      const name = cleanGuestWikiText(space.name, 120);
       result.spaces.push(name);
       queue.push({ id: space.space_id, name });
       if (queue.length === 50) break;
     }
-    cursor = data.has_more === true ? label(data.page_token, 512) : '';
+    cursor = data.has_more === true && typeof data.page_token === 'string' && data.page_token.length <= 1024
+      ? data.page_token : '';
     if (cursor && cursors.has(cursor)) throw new Error('FEISHU_WIKI_LIMIT');
     if (cursor) cursors.add(cursor);
     if (data.has_more === true && (!cursor || queue.length === 50)) result.incomplete = true;
@@ -104,14 +91,14 @@ async function lookup(grant: FeishuGuestWiki, query: Query, result: Result, read
     });
     for (const raw of Array.isArray(data.items) ? data.items : []) {
       const node = entry(raw);
-      if (node.space_id !== next.id || !originalNode(node, grant)) continue;
-      const token = String(node.node_token);
+      const ref = guestWikiReference(grant, node, next.id);
+      if (!ref) continue;
+      const { title, token } = ref;
       if (seen.has(token)) continue;
       seen.add(token);
-      const title = label(node.title);
       if (node.has_child === true) queue.push({ id: next.id, name: next.name, parent: token });
       if (!title || !query.terms.every(t => (next.name + ' ' + title).toLowerCase().includes(t))) continue;
-      const page = reference(node, next.name);
+      const page = reference(ref, next.name);
       result.pages.push(page);
       matches.push({ node, page });
       if (matches.length === maxPages) break;
@@ -125,6 +112,26 @@ async function lookup(grant: FeishuGuestWiki, query: Query, result: Result, read
   if (query.terms.length) {
     const first = matches.find(m => m.node.obj_type === 'docx');
     if (first) await readPage(first.node, first.page, read);
+  }
+}
+
+export async function readGuestWikiData(
+  scope: FeishuGroupRuntime['scope'], check: () => void, path: string, params?: Entry, ms = maxWaitMs,
+) {
+  check();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const response = await Promise.race([
+      scope.im.callApi({ method: 'GET', path, ...(params ? { params } : {}) }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('FEISHU_WIKI_LIMIT')), ms);
+      }),
+    ]);
+    check();
+    if (response.code !== undefined && response.code !== 0) throw response;
+    return entry(response.data);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -154,24 +161,10 @@ export async function feishuGuestWikiContext(
   const result: Result = { spaces: [], pages: [], incomplete: false };
   const deadline = Date.now() + maxWaitMs;
   let remaining = maxRequests;
-  const read: Read = async (path, params) => {
-    check();
+  const read: Read = (path, params) => {
     const ms = deadline - Date.now();
     if (ms <= 0 || remaining-- <= 0) throw new Error('FEISHU_WIKI_LIMIT');
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const response = await Promise.race([
-        scope.im.callApi({ method: 'GET', path, ...(params ? { params } : {}) }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('FEISHU_WIKI_LIMIT')), ms);
-        }),
-      ]);
-      check();
-      if (response.code !== undefined && response.code !== 0) throw response;
-      return entry(response.data);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    return readGuestWikiData(scope, check, path, params, ms);
   };
   try {
     await lookup(grant, query, result, read);

@@ -604,6 +604,33 @@ describe('bot im connection runtime', () => {
     expect(() => listBotImDiscordChannels(zed.connection.id)).toThrow(/NOT_FOUND/);
   });
 
+  it('binds selected read sources to the actual Feishu connection and supports explicit opt-out', async () => {
+    const record = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    await connectionStore.updateBotImConnectionRecord(record.id, { botContextId: 'cli_demo' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-group-activation')!;
+    const save = async (policy: unknown) => {
+      const result = await handler({}, { id: record.id, chatId: 'oc_group', mode: 'mention', policy }) as
+        import('../../../../shared/botImConnection').BotImConnectionGroupsPayload;
+      expect(result.groups.find(group => group.chatId === '-1001')?.policy?.guestProjects).toBeUndefined();
+      return result.groups.find(group => group.chatId === 'oc_group')?.policy;
+    };
+    const binding = { appId: 'cli_demo', chatId: 'oc_group', companionId: 'bot-mia' };
+    const roots = [path.join(h.root, 'client'), path.join(h.root, 'server')];
+    await expect(save({ guestProjectRoots: roots, guestWikiSpaces: ['123'], guestWiki: { appId: 'cli_forged' } }))
+      .resolves.toMatchObject({
+        guestProjects: { ...binding, roots }, guestWiki: { ...binding, spaces: ['123'] }, guestWikiMode: 'custom',
+      });
+    await expect(save({ guestWikiSpaces: ['all'] })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(save({ guestProjectRoots: ['../outside'] })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(save({ guestWikiSpaces: 'off' })).resolves.toMatchObject({
+      guestProjects: { ...binding, roots }, guestWikiMode: 'off',
+    });
+    await expect(save({ guestProjectRoots: [], guestWikiSpaces: 'inherit' })).resolves.toMatchObject({
+      guestProjects: { ...binding, roots: [] },
+    });
+  });
+
   it('persists an iMessage group mode through the settings IPC', async () => {
     const record = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'imessage' });
     registerBotImConnectionIpc();

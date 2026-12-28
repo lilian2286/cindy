@@ -17235,6 +17235,24 @@
         "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
+          "scope": {
+            "readOnly": "Solo lectura (repositorios y documentos en la nube)",
+            "hint": "Quienes puedan preguntar podrán buscar archivos en las carpetas elegidas y documentos de Feishu de nuevo formato en la wiki. Todo el grupo verá las respuestas.",
+            "local": "Repositorios locales (hasta 12)",
+            "add": "Añadir carpeta",
+            "remove": "Quitar {{path}}",
+            "empty": "Ningún repositorio seleccionado",
+            "wiki": "Wiki de Feishu",
+            "inherit": "Usar los ajustes del bot",
+            "inherited": "Acceso actual · {{scope}}",
+            "off": "Sin acceso",
+            "selected": "Espacios seleccionados",
+            "all": "Todos los espacios que pueda leer el bot, incluidos los nuevos",
+            "ids": "ID de los espacios",
+            "idsHint": "Introduce de 1 a 50 ID numéricos separados por comas.",
+            "invalid": "Comprueba el formato y la cantidad de ID de los espacios.",
+            "save": "Guardar acceso de lectura"
+          },
           "configure": "Group settings",
           "whoCanAskLabel": "Who can ask",
           "whoCanAsk": {

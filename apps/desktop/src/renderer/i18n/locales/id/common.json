@@ -16993,6 +16993,24 @@
         "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
+          "scope": {
+            "readOnly": "Hanya baca (repositori dan dokumen cloud)",
+            "hint": "Anggota yang boleh bertanya dapat mencari berkas di folder terpilih dan dokumen Feishu format baru di wiki. Seluruh grup dapat melihat balasan.",
+            "local": "Repositori lokal (maksimal 12)",
+            "add": "Tambah folder",
+            "remove": "Hapus {{path}} dari daftar",
+            "empty": "Belum ada repositori dipilih",
+            "wiki": "Wiki Feishu",
+            "inherit": "Gunakan pengaturan bot",
+            "inherited": "Akses saat ini · {{scope}}",
+            "off": "Tanpa akses",
+            "selected": "Ruang tertentu",
+            "all": "Semua ruang yang dapat dibaca bot, termasuk ruang baru",
+            "ids": "ID ruang",
+            "idsHint": "Masukkan 1 hingga 50 ID numerik, pisahkan dengan koma.",
+            "invalid": "Periksa format dan jumlah ID ruang.",
+            "save": "Simpan akses baca"
+          },
           "configure": "Group settings",
           "whoCanAskLabel": "Who can ask",
           "whoCanAsk": {

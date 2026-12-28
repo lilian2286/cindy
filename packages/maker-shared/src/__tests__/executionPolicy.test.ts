@@ -17,6 +17,7 @@ import {
   evaluateCapabilityPolicy,
   evaluateCredentialBoundary,
   evaluateGroupExecutionPolicy,
+  evaluateFeishuGuestReads,
   evaluateGroupToolCall,
   evaluateMessageSourcePolicy,
   evaluateTaskActionPolicy,
@@ -33,6 +34,32 @@ import {
 } from '../executionPolicy.js';
 
 describe('external group governance', () => {
+  it('seals grants independently without mounting the private workspace or enabling raw tools', async () => {
+    const binding = { appId: 'cli_demo', chatId: 'oc_room', companionId: 'bot-1' };
+    const roots = ['/repo/client', '/repo/server'];
+    const adapt = (settings = {}) => adaptExternalImGroupToExecutionSubject({
+      senderId: 'ou_member', feishuCompanion: binding, projectDir: '/private',
+      settings: { guestPermission: 'read-only-project', ...settings },
+    });
+    const read = (subject: ExecutionSubject) => evaluateFeishuGuestReads(subject, binding, 'ou_member');
+    const local = adapt({ guestProjects: { ...binding, roots } });
+    roots.push('/private');
+    expect(read(local)?.roots).toEqual(['/repo/client', '/repo/server']);
+    expect(Object.isFrozen(read(local)?.roots)).toBe(true);
+    expect(read(adapt({ projectDir: '/explicit' }))?.roots).toEqual(['/explicit']);
+    expect(read(adapt({ guestWiki: { ...binding, spaces: 'all' } }))).toMatchObject({ roots: [], wiki: { spaces: 'all' } });
+    expect(read(adapt())).toBeUndefined();
+    expect(read(adapt({ guestProjects: { ...binding, roots: [] }, projectDir: '/previous' }))).toBeUndefined();
+    expect(read(adapt({ guestProjects: { ...binding, roots: ['/repo/../private'] } }))).toBeUndefined();
+    expect(read(adapt({ guestProjects: { ...binding, roots }, guestPermission: 'chat' }))).toBeUndefined();
+    expect(evaluateFeishuGuestReads(local, { ...binding, chatId: 'oc_other' }, 'ou_member')).toBeUndefined();
+    expect(evaluateFeishuGuestReads(local, binding, 'ou_else')).toBeUndefined();
+    expect(evaluateGroupExecutionPolicy(local)).toMatchObject({ toolsDisabled: true, projectDir: undefined });
+    for (const name of ['Read', 'Write', 'Bash', 'memory_read', 'cindy_feishu_bot', 'cindy_group_read']) {
+      await expect(evaluateGroupToolCall(local, name, {}, async () => true)).resolves.toBe('deny');
+    }
+  });
+
   it('seals the explicit Feishu reference scope without granting tools, memory or writes', () => {
     const spaces = ['123'];
     const guestWiki = { appId: 'cli_bot', companionId: 'companion', chatId: 'oc_team', spaces };

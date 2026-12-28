@@ -1,4 +1,6 @@
-import { adaptExternalImGroupToExecutionSubject, evaluateGroupExecutionPolicy } from '@cindy/maker-shared/execution-policy';
+import {
+  adaptExternalImGroupToExecutionSubject, evaluateGroupExecutionPolicy, type FeishuGroupBinding,
+} from '@cindy/maker-shared/execution-policy';
 import { canGroupMemberAsk, resolveExternalGroupGuestPermission } from '../../../shared/groupBotSettings.js';
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
@@ -59,6 +61,7 @@ export function isFeishuGroupMemberAllowed(
 }
 
 export function resolveFeishuGroupTurn(input: {
+  feishuCompanion?: FeishuGroupBinding;
   policy: FeishuGroupBotPolicy;
   senderId?: string;
   isOwner: boolean;
@@ -70,6 +73,7 @@ export function resolveFeishuGroupTurn(input: {
 }) {
   const subject = adaptExternalImGroupToExecutionSubject({
     settings: input.policy, senderId: input.senderId, isBoundUser: input.isOwner,
+    feishuCompanion: input.feishuCompanion,
     sessionId: input.sessionId, projectDir: input.policy.projectDir ?? input.projectDir,
   });
   return {

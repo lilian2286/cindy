@@ -143,6 +143,13 @@ describe('chatSettingsStore Feishu group policy & appMode persistence', () => {
     expect(readFeishuGroupBotPolicy('conn-else', 'oc_future', {}, tmpDir).guestWiki).toBeUndefined();
     expect(readPersonalFeishuGroupBotPolicy('cli_demo', 'oc_future', tmpDir)).toBeUndefined();
     expect(read('ou_dm').guestWiki).toBeUndefined();
+    writeFeishuGroupBotPolicy(key, 'oc_private', { guestWikiSpaces: 'off' }, null, tmpDir);
+    writeFeishuGroupBotPolicy(key, 'oc_private', { groupActivation: 'always' }, null, tmpDir);
+    chatSettingsTesting.resetCache();
+    expect(read('oc_private').guestWiki).toBeUndefined();
+    expect(read('oc_private').guestWikiMode).toBe('off');
+    writeFeishuGroupBotPolicy(key, 'oc_private', { guestWikiSpaces: 'inherit' }, null, tmpDir);
+    expect(read('oc_private').guestWiki).toEqual({ ...source, chatId: 'oc_private' });
     expect(() => writeFeishuGuestWikiDefault('cli_demo', source, tmpDir)).toThrow('IM_CHAT_SETTINGS_INVALID');
     const wrong = { ...source, chatId: 'oc_current' };
     expect(() => writeFeishuGuestWikiDefault(key, wrong, tmpDir)).toThrow('IM_CHAT_SETTINGS_INVALID');

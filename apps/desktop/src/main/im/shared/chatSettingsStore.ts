@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeFeishuGuestWiki, normalizeFeishuWikiSource, type FeishuWikiSource } from '@cindy/maker-shared/execution-policy';
+import {
+  normalizeFeishuGuestProjects, normalizeFeishuGuestWiki, normalizeFeishuWikiSource, type FeishuWikiSource,
+} from '@cindy/maker-shared/execution-policy';
 
 import {
   DEFAULT_FEISHU_GROUP_BOT_POLICY,
@@ -57,6 +59,8 @@ export interface StoredImChatSettings {
   adminMemberIds?: string[];
   guestPermission?: FeishuGroupGuestPermission;
   guestWiki?: FeishuGroupBotPolicy['guestWiki'];
+  guestWikiDisabled?: true;
+  guestProjects?: FeishuGroupBotPolicy['guestProjects'];
   allowGuestMemory?: boolean;
   groupActivation?: BotImGroupActivationMode;
   systemPrompt?: string | null;
@@ -89,6 +93,8 @@ export interface ImChatSettingsUpdate {
   adminMemberIds?: string[] | null;
   guestPermission?: FeishuGroupGuestPermission | null;
   guestWiki?: FeishuGroupBotPolicy['guestWiki'] | null;
+  guestWikiDisabled?: boolean;
+  guestProjects?: FeishuGroupBotPolicy['guestProjects'] | null;
   allowGuestMemory?: boolean | null;
   groupActivation?: BotImGroupActivationMode | null;
   systemPrompt?: string | null;
@@ -125,6 +131,8 @@ function hasContent(entry: StoredImChatSettings): boolean {
     (entry.adminMemberIds && entry.adminMemberIds.length > 0) ||
     entry.guestPermission !== undefined ||
     entry.guestWiki ||
+    entry.guestWikiDisabled ||
+    entry.guestProjects ||
     entry.allowGuestMemory !== undefined ||
     entry.groupActivation !== undefined ||
     entry.systemPrompt ||
@@ -150,10 +158,11 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     ? normalizeFeishuAdminMemberIds(r.adminMemberIds)
     : undefined;
   const systemPrompt = normalizeSystemPrompt(r.systemPrompt);
-  const guestWiki = normalizeFeishuGuestWiki(r.guestWiki);
+  const guestWiki = r.guestWikiDisabled === true ? undefined : normalizeFeishuGuestWiki(r.guestWiki);
+  const guestProjects = normalizeFeishuGuestProjects(r.guestProjects);
   const entry: StoredImChatSettings = {
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, MAX_NAME_LENGTH) : null,
-    projectDir: typeof r.projectDir === 'string' && path.isAbsolute(r.projectDir)
+    projectDir: (r.guestProjects === undefined || guestProjects) && typeof r.projectDir === 'string' && path.isAbsolute(r.projectDir)
       ? normalizeWorkingDirForStorage(r.projectDir) : null,
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
@@ -163,6 +172,8 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     ...(adminMemberIds && adminMemberIds.length > 0 ? { adminMemberIds } : {}),
     ...(isFeishuGroupGuestPermission(r.guestPermission) ? { guestPermission: r.guestPermission } : {}),
     ...(guestWiki ? { guestWiki } : {}),
+    ...(r.guestWikiDisabled === true || (r.guestWiki !== undefined && !guestWiki) ? { guestWikiDisabled: true } : {}),
+    ...(guestProjects ? { guestProjects } : {}),
     ...(typeof r.allowGuestMemory === 'boolean' ? { allowGuestMemory: r.allowGuestMemory } : {}),
     ...(r.groupActivation === 'always' || r.groupActivation === 'mention' ? { groupActivation: r.groupActivation } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
@@ -317,6 +328,8 @@ export function writeImChatSettings(
   const groups = bot?.groups ?? {};
   const previous = groups[chatId] ?? null;
   const guestWiki = update.guestWiki === undefined ? previous?.guestWiki : normalizeFeishuGuestWiki(update.guestWiki);
+  const guestWikiDisabled = update.guestWikiDisabled ?? (update.guestWiki === undefined && previous?.guestWikiDisabled);
+  const guestProjects = update.guestProjects === undefined ? previous?.guestProjects : normalizeFeishuGuestProjects(update.guestProjects);
   if (!previous && Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
   const members = update.members === undefined ? previous?.members ?? null : update.members;
   const whoCanAsk = update.whoCanAsk === undefined
@@ -370,7 +383,9 @@ export function writeImChatSettings(
     ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
     ...(adminMemberIds && adminMemberIds.length > 0 ? { adminMemberIds } : {}),
     ...(guestPermission ? { guestPermission } : {}),
-    ...(guestWiki && channel === 'feishu' && botId.startsWith('conn-') && guestWiki.chatId === chatId ? { guestWiki } : {}),
+    ...(guestWikiDisabled ? { guestWikiDisabled: true } : {}),
+    ...(!guestWikiDisabled && guestWiki && channel === 'feishu' && botId.startsWith('conn-') && guestWiki.chatId === chatId ? { guestWiki } : {}),
+    ...(guestProjects && channel === 'feishu' && botId.startsWith('conn-') && guestProjects.chatId === chatId ? { guestProjects } : {}),
     ...(allowGuestMemory !== undefined ? { allowGuestMemory } : {}),
     ...(groupActivation ? { groupActivation } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
@@ -456,6 +471,8 @@ function policyFromStored(
       adminMemberIds: stored.adminMemberIds,
       guestPermission: stored.guestPermission,
       guestWiki: stored.guestWiki,
+      guestWikiMode: stored.guestWikiDisabled ? 'off' : stored.guestWiki ? 'custom' : undefined,
+      guestProjects: stored.guestProjects,
       allowGuestMemory: stored.allowGuestMemory,
       groupActivation: stored.groupActivation,
       systemPrompt: stored.systemPrompt,
@@ -553,7 +570,7 @@ export function writeFeishuGuestWikiDefault(
 }
 
 function withWikiDefault(policy: FeishuGroupBotPolicy, chatId: string, source?: FeishuWikiSource) {
-  if (!source || policy.guestWiki || policy.guestPermission !== 'read-only-project') return policy;
+  if (!source || policy.guestWikiMode || policy.guestWiki || policy.guestPermission !== 'read-only-project') return policy;
   const guestWiki = normalizeFeishuGuestWiki({ ...source, chatId });
   return guestWiki ? { ...policy, guestWiki } : policy;
 }
@@ -603,7 +620,10 @@ export function writeFeishuGroupBotPolicy(
     trustedMemberIds: merged.trustedMemberIds,
     ...(patch.adminMemberIds !== undefined ? { adminMemberIds: merged.adminMemberIds } : {}),
     guestPermission: merged.guestPermission,
-    ...(patch.guestWiki !== undefined ? { guestWiki: merged.guestWiki ?? null } : {}),
+    ...(patch.guestWikiSpaces === 'off' || patch.guestWikiSpaces === 'inherit'
+      ? { guestWiki: null, guestWikiDisabled: patch.guestWikiSpaces === 'off' }
+      : patch.guestWiki !== undefined ? { guestWiki: patch.guestWiki, guestWikiDisabled: false } : {}),
+    ...(patch.guestProjects ? { guestProjects: patch.guestProjects } : {}),
     allowGuestMemory: merged.allowGuestMemory,
     groupActivation: merged.groupActivation,
     systemPrompt: merged.systemPrompt ?? null,

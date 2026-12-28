@@ -1,4 +1,5 @@
 import { noteFeishuGroupRuntimeStarted } from '../../feishu/groupRuntime.js';
+import { MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY } from '../../../../shared/botImConnection.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
@@ -1067,6 +1068,62 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(message.content).not.toContain('私人长期记忆');
     expect(options?.toolsDisabled).not.toBe(true);
     expect(readGroupPolicy).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: null } as AgentEvent);
+  });
+
+  it.each([
+    '给我介绍目前的项目中哪些系统有红点规则',
+    '策划案中带有调优字样的文档优先级都更高，是对原有系统做出的调整。你能根据调优&优化需求文档的日期排序理清楚最新规则吗？',
+  ])('lets a live Codex guest decide when to search for %s', async text => {
+    const create = vi.mocked(getMaker().createSession);
+    const original = create.getMockImplementation()!;
+    create.mockImplementationOnce(async options => {
+      const session = await original(options);
+      Object.assign(session, { agentKind: 'codex', readOnlyTools: true });
+      harnesses.get(session.id)!.send.mockImplementation(async (_message, opts) => {
+        await opts.beforeProviderStart();
+        await opts.onAccepted();
+        return { accepted: true };
+      });
+      noteFeishuGroupRuntimeStarted(session.id);
+      return session;
+    });
+    const appId = 'cli_demo';
+    companion.readBinding.mockImplementation((id: string) => id === appId ? binding : null);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+    });
+    const userId = 'g/oc_team';
+    const callApi = vi.fn(async () => ({ data: { items: [
+      { space_id: '123', name: 'Group Wiki' }, { space_id: '456', name: 'Private Wiki' },
+    ] } }));
+    const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY,
+      guestWiki: { chatId: 'oc_team', appId, companionId: 'bot-mimi', spaces: ['123'] } };
+    await runner.runAgentTurn({
+      botContextId: appId, userId, userMessageId: 'om_actual', text, attachments: [],
+      channelToolScope: {
+        channel: 'feishu', chatKind: 'group', chatId: 'oc_team', threadId: '', respondent: 'ou_reader',
+        botId: appId, laneUserId: userId, requesterIsOwner: false, triggerMessageId: 'om_actual',
+        companion: true, assertCurrent: vi.fn(), readGroupPolicy: () => policy,
+        im: { callApi, getOwnerOpenId: () => 'ou_owner', getService: () => 'feishu', getBotAppId: () => appId } as never,
+      },
+    });
+    const h = harnesses.get('lane:im:feishu:cli_demo:g:oc_team')!;
+    const [message, options] = h.send.mock.calls[0]!;
+    expect(message.content).toContain('cindy_group_read');
+    expect(message.content).not.toContain('纯聊天');
+    expect(options.toolsDisabled).toBe(true);
+    expect(callApi).not.toHaveBeenCalled();
+    const read = options[MAIN_OWNED_SEND_CONTEXT].guestRead;
+    for (const args of [{ source: 'project', action: 'list' }, { source: 'wiki', action: 'write' },
+      { source: 'wiki', action: 'list', path: '/admin' }]) await expect(read(args)).rejects.toThrow();
+    expect(callApi).not.toHaveBeenCalled();
+    const result = await read({ source: 'wiki', action: 'list' });
+    expect(result).toContain('Group Wiki');
+    expect(result).not.toContain('Private Wiki');
+    policy.guestWiki.spaces = ['456'];
+    await expect(read({ source: 'wiki', action: 'list' })).rejects.toThrow();
+    expect(callApi).toHaveBeenCalledOnce();
     h.emit({ type: 'done', data: null } as AgentEvent);
   });
 

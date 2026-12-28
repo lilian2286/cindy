@@ -16949,6 +16949,24 @@
         "feishuHint": "按群配置 {{name}} 的发言范围、触发方式、权限层级与长回复摘要。",
         "feishuEmpty": "暂未发现飞书群组。将机器人拉入群聊后点击刷新。",
         "feishuPolicy": {
+          "scope": {
+            "readOnly": "唯读（代码库及云文档）",
+            "hint": "群中可问者，得检所选目录之文件及知识库之新版飞书文档。所答群中皆可见。",
+            "local": "本机代码库（至多十二）",
+            "add": "添目录",
+            "remove": "移除 {{path}}",
+            "empty": "尚未择库",
+            "wiki": "飞书知识库",
+            "inherit": "循机器人所设",
+            "inherited": "今所及为 {{scope}}",
+            "off": "不共享",
+            "selected": "指定知识空间",
+            "all": "机器人可读诸空间（含新增）",
+            "ids": "知识空间 ID",
+            "idsHint": "录一至五十个数字 ID，以逗号隔之。",
+            "invalid": "请核空间 ID 之格式及数目。",
+            "save": "存唯读范围"
+          },
           "configure": "群配置",
           "whoCanAskLabel": "允许提问的成员",
           "whoCanAsk": {

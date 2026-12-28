@@ -28,7 +28,7 @@ import {
   type FeishuGroupBotPolicyPatch,
 } from '../../../shared/botImConnection';
 import { isBotImConnectionId, listBotImConnectionsForBot, readBotImConnection, secretKeyPrefixFor, updateBotImConnectionRecord } from './botImConnectionStore';
-import { createTeammateImRuntime, IDENTITY_SECRET_KEY, type BotImConnectionRuntimeDeps as TeammateImRuntimeDeps } from './botImConnectionRuntimeCore';
+import { createTeammateImRuntime, IDENTITY_SECRET_KEY, readGuestSourcePatch, type BotImConnectionRuntimeDeps as TeammateImRuntimeDeps } from './botImConnectionRuntimeCore';
 import { regionalClientGate, regionalPlatformOf } from '../regionalClientHandoff.js';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 
@@ -230,7 +230,7 @@ export function registerBotImConnectionIpc(): void {
     let policy: FeishuGroupBotPolicyPatch | undefined;
     if (p.policy && typeof p.policy === 'object' && !Array.isArray(p.policy)) {
       const raw = p.policy as Record<string, unknown>;
-      const next: FeishuGroupBotPolicyPatch = {};
+      const next = readGuestSourcePatch(raw);
       if (isFeishuGroupWhoCanAsk(raw.whoCanAsk)) next.whoCanAsk = raw.whoCanAsk;
       if (raw.trustedMemberIds !== undefined) {
         next.trustedMemberIds = normalizeFeishuTrustedMemberIds(raw.trustedMemberIds);

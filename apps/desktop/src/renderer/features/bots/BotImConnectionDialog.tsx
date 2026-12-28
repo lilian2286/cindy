@@ -49,6 +49,7 @@ import {
   type FeishuGroupWhoCanAsk,
 } from '../../../shared/botImConnection';
 import { useBotTranslation } from './botPronounContext';
+import { FeishuGuestReadScope } from './FeishuGuestReadScope';
 import {
   archiveBotImConnectionLane,
   botImConnectionDiscordChannelsSupported,
@@ -323,6 +324,7 @@ export function BotImConnectionDialog({
                 <ConnectionGroups
                   api={api}
                   channel={connection.channel}
+                  allowReadScope={!deviceId && connection.service !== 'lark'}
                   connectionId={connection.id}
                   botName={botName}
                   refreshVersion={groupVersion}
@@ -401,12 +403,14 @@ export function BotImConnectionDialog({
 function ConnectionGroups({
   api,
   channel,
+  allowReadScope,
   connectionId,
   botName,
   refreshVersion,
 }: {
   api: BotImConnectionApi | null;
   channel: BotImChannel;
+  allowReadScope: boolean;
   connectionId: string;
   botName: string;
   refreshVersion: number;
@@ -486,7 +490,7 @@ function ConnectionGroups({
           : current,
       );
       setError(null);
-      void setBotImConnectionGroupPolicy(
+      return setBotImConnectionGroupPolicy(
         apiRef.current,
         connectionId,
         group.chatId,
@@ -588,6 +592,7 @@ function ConnectionGroups({
                 {isExpanded ? (
                   <FeishuGroupPolicyEditor
                     group={group}
+                    allowReadScope={allowReadScope}
                     policy={policy}
                     onSave={(patch) => saveFeishuPolicy(group, patch)}
                   />
@@ -695,12 +700,14 @@ function FeishuConnectionAdmins({
 
 function FeishuGroupPolicyEditor({
   group,
+  allowReadScope,
   policy,
   onSave,
 }: {
   group: BotImConnectionGroup;
+  allowReadScope: boolean;
   policy: FeishuGroupBotPolicy;
-  onSave: (patch: FeishuGroupBotPolicyPatch) => void;
+  onSave: (patch: FeishuGroupBotPolicyPatch) => Promise<void>;
 }) {
   const { t } = useBotTranslation();
   const [trustedDraft, setTrustedDraft] = useState(() => policy.trustedMemberIds.join(', '));
@@ -717,7 +724,9 @@ function FeishuGroupPolicyEditor({
   ];
   const guestPermissionOptions: Array<{ value: FeishuGroupGuestPermission; label: string }> = [
     { value: 'chat', label: t('bots.channels.groups.feishuPolicy.guestPermission.chat') },
-    { value: 'read-only-project', label: t('bots.channels.groups.feishuPolicy.guestPermission.readOnlyProject') },
+    { value: 'read-only-project', label: allowReadScope
+      ? t('bots.channels.groups.feishuPolicy.scope.readOnly')
+      : t('bots.channels.groups.feishuPolicy.guestPermission.readOnlyProject') },
     { value: 'auto', label: t('bots.channels.groups.feishuPolicy.guestPermission.auto') },
     { value: 'same-as-owner', label: t('bots.channels.groups.feishuPolicy.guestPermission.sameAsOwner') },
   ];
@@ -791,6 +800,13 @@ function FeishuGroupPolicyEditor({
           />
         )}
       </FormField>
+      {allowReadScope && policy.guestPermission === 'read-only-project' ? (
+        <FeishuGuestReadScope
+          key={JSON.stringify([policy.projectDir, policy.guestProjects?.roots, policy.guestWikiMode, policy.guestWiki?.spaces])}
+          policy={policy}
+          onSave={onSave}
+        />
+      ) : null}
       <div className="flex items-center justify-between gap-2">
         <span className="text-12 text-[var(--text-primary)]">
           {t('bots.channels.groups.feishuPolicy.allowGuestMemoryLabel')}

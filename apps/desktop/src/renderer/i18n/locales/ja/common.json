@@ -16949,6 +16949,24 @@
         "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
+          "scope": {
+            "readOnly": "読み取り専用（リポジトリとクラウド文書）",
+            "hint": "質問権限のあるメンバーは、選択したフォルダーのファイルや Wiki 内の新形式の Feishu ドキュメントを検索できます。返信はグループ全員に表示されます。",
+            "local": "ローカルリポジトリ（最大 12 件）",
+            "add": "フォルダーを追加",
+            "remove": "{{path}} を外す",
+            "empty": "リポジトリ未選択",
+            "wiki": "Feishu Wiki",
+            "inherit": "ボットの設定を使う",
+            "inherited": "現在の範囲は {{scope}}",
+            "off": "共有しない",
+            "selected": "指定したスペース",
+            "all": "ボットが読める全スペース（新規を含む）",
+            "ids": "スペース ID",
+            "idsHint": "数字の ID を 1～50 件、コンマ区切りで入力します。",
+            "invalid": "スペース ID の形式と件数を確認してください。",
+            "save": "読み取り範囲を保存"
+          },
           "configure": "Group settings",
           "whoCanAskLabel": "Who can ask",
           "whoCanAsk": {

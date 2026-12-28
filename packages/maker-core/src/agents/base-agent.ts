@@ -884,7 +884,7 @@ export interface AgentDeps {
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'sessionInstanceId' | 'workingDir' | 'vendorOptions' | 'remoteHostId'>,
     run: () => Promise<T>,
   ) => Promise<T>;
-  registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
+  registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean, guestRead?: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
   registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
   resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
@@ -1377,6 +1377,7 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  feishuGuestRead?: true;
   restoreWorktreeTools?: true;
   imProjectQuery?: {
     requested: boolean;
@@ -1427,6 +1428,7 @@ export interface PinnedSkillInvocation {
 
 export interface MainOwnedSendContext {
   readonly origin: TurnPermissionOrigin;
+  readonly guestRead?: (input: unknown) => Promise<string>;
   readonly rawChannelText?: string;
   readonly autoReviewReferences?: AutoReviewUserReferences;
 }

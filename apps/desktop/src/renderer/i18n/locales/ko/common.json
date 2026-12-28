@@ -16949,6 +16949,24 @@
         "feishuHint": "Configure per-group access, reply triggers, permission tier, and long-reply summaries for {{name}}.",
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
+          "scope": {
+            "readOnly": "읽기 전용(저장소 및 클라우드 문서)",
+            "hint": "질문 권한이 있는 멤버는 선택한 폴더의 파일과 위키에 있는 새 형식의 Feishu 문서를 검색할 수 있습니다. 그룹 전체에 답변이 표시됩니다.",
+            "local": "로컬 저장소(최대 12개)",
+            "add": "폴더 추가",
+            "remove": "{{path}} 제외",
+            "empty": "선택한 저장소 없음",
+            "wiki": "Feishu 위키",
+            "inherit": "봇 설정 사용",
+            "inherited": "현재 접근 범위 · {{scope}}",
+            "off": "공유 안 함",
+            "selected": "선택한 공간",
+            "all": "봇이 읽을 수 있는 모든 공간(새 공간 포함)",
+            "ids": "공간 ID",
+            "idsHint": "숫자 ID 1~50개를 쉼표로 구분하여 입력하세요.",
+            "invalid": "공간 ID 형식과 개수를 확인하세요.",
+            "save": "읽기 범위 저장"
+          },
           "configure": "Group settings",
           "whoCanAskLabel": "Who can ask",
           "whoCanAsk": {

@@ -123,6 +123,7 @@ export interface BotMemoryRuntimeRef {
 export type BotRuntimeFailureStage = 'prepare' | 'agent-start' | 'storage';
 
 export interface ChannelGroupRuntimeSettings extends ExternalGroupPolicySettings {
+  readonly feishuGuestRead?: boolean;
   readonly senderId?: string | null;
   readonly allowGroupPluginTools?: boolean;
   readonly systemPrompt?: string;
@@ -594,6 +595,11 @@ export async function hydrateBotProfileRuntime(
       opts.workspaceKind = 'dialogue';
     }
     if (channelGroup.readOnlyTools) opts.readOnlyTools = true;
+    if (!pluginImGuest && channelSettings?.feishuGuestRead && channelGroup.toolsDisabled && opts.agentKind === 'codex') {
+      opts.readOnlyTools = true;
+      opts.feishuGuestRead = true;
+      opts.resumeSessionId = undefined;
+    }
   } else {
     opts.permissionMode = pluginImGuest ? 'ask' : effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
   }

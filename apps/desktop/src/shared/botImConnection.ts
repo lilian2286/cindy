@@ -1,7 +1,9 @@
 import { normalizeExternalGroupBotSettings, type GroupBotGuestPermission } from './groupBotSettings.js';
 import type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
 import { MESSAGE_SOURCE_RELAY_LIMITS } from '@cindy/maker-shared/message-source';
-import { normalizeFeishuGuestWiki, type FeishuGuestWiki } from '@cindy/maker-shared/execution-policy';
+import {
+  normalizeFeishuGuestProjects, normalizeFeishuGuestWiki, type FeishuGuestProjects, type FeishuGuestWiki,
+} from '@cindy/maker-shared/execution-policy';
 export type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
 
 export const BOT_IM_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage'] as const;
@@ -26,6 +28,8 @@ export interface FeishuGroupBotPolicy {
   adminMemberIds: string[];
   guestPermission: FeishuGroupGuestPermission;
   guestWiki?: FeishuGuestWiki;
+  guestWikiMode?: 'custom' | 'off';
+  guestProjects?: FeishuGuestProjects;
   allowGuestMemory: boolean;
   groupActivation: BotImGroupActivationMode;
   systemPrompt?: string | null;
@@ -33,7 +37,10 @@ export interface FeishuGroupBotPolicy {
   summaryEnabled?: boolean;
 }
 
-export type FeishuGroupBotPolicyPatch = Partial<FeishuGroupBotPolicy>;
+export type FeishuGroupBotPolicyPatch = Partial<FeishuGroupBotPolicy> & {
+  guestProjectRoots?: string[];
+  guestWikiSpaces?: 'inherit' | 'off' | 'all' | string[];
+};
 
 export const DEFAULT_FEISHU_GROUP_BOT_POLICY: FeishuGroupBotPolicy = {
   whoCanAsk: 'all',
@@ -103,7 +110,8 @@ export function normalizeFeishuGroupBotPolicy(
   const guestPermission = isFeishuGroupGuestPermission(r.guestPermission)
     ? r.guestPermission
     : fallback.guestPermission ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.guestPermission;
-  const guestWiki = normalizeFeishuGuestWiki(r.guestWiki);
+  const guestWiki = r.guestWikiMode === 'off' ? undefined : normalizeFeishuGuestWiki(r.guestWiki);
+  const guestProjects = normalizeFeishuGuestProjects(r.guestProjects);
   const allowGuestMemory = typeof r.allowGuestMemory === 'boolean'
     ? r.allowGuestMemory
     : fallback.allowGuestMemory ?? DEFAULT_FEISHU_GROUP_BOT_POLICY.allowGuestMemory;
@@ -133,6 +141,8 @@ export function normalizeFeishuGroupBotPolicy(
     adminMemberIds: normalizeFeishuAdminMemberIds(settings.adminMemberIds ?? adminMemberIds),
     guestPermission: settings.guestPermission,
     ...(guestWiki ? { guestWiki } : {}),
+    ...(r.guestWikiMode === 'off' || r.guestWikiMode === 'custom' ? { guestWikiMode: r.guestWikiMode } : {}),
+    ...(guestProjects ? { guestProjects } : {}),
     allowGuestMemory: settings.allowGuestMemory,
     groupActivation: settings.activationMode,
     systemPrompt,

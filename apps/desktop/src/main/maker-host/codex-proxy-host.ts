@@ -10,7 +10,7 @@ import {
   parseContentEncoding,
 } from './model-usage-pricing.js';
 import { rewriteFastModel } from './model-fast-mode.js';
-import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, isCodexTextOnly } from './codex-text-only-policy.js';
+import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, codexToolRestriction } from './codex-text-only-policy.js';
 import {
   resolveConversationSessionHeaders,
   withChatBridgeUserAgent,
@@ -4673,7 +4673,7 @@ async function createCodexProxyHandle(
     const links = new WebSocketModelUsage();
     const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
     return codexTextOnlyWebSocketTransforms(
-      () => isCodexTextOnly(wsThreadId),
+      () => codexToolRestriction(wsThreadId),
       true,
       async (message, signal) => {
         const body: unknown = JSON.parse(message.toString('utf8'));
@@ -4959,7 +4959,7 @@ async function createCodexProxyHandle(
         && !(path.kind === 'route' && path.pathKind === 'responses');
     },
     requestGuard: ctx => {
-      const textOnly = codexTextOnlyRequestGuard(isCodexTextOnly(selectedThreadIdFromHeaders(ctx.headers)), ctx, isChatGptUpstreamBase);
+      const textOnly = codexTextOnlyRequestGuard(codexToolRestriction(selectedThreadIdFromHeaders(ctx.headers)), ctx, isChatGptUpstreamBase);
       if (ctx.method !== 'POST' || !/\/responses\/?(?:\?.*)?$/.test(ctx.url)) return textOnly;
       return {
         transformBody: (body, route) => textOnly?.transformBody(body, route) ?? body,
