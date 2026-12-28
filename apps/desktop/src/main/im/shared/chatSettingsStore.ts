@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeFeishuGuestWiki } from '@cindy/maker-shared/execution-policy';
+import { normalizeFeishuGuestWiki, normalizeFeishuWikiSource, type FeishuWikiSource } from '@cindy/maker-shared/execution-policy';
 
 import {
   DEFAULT_FEISHU_GROUP_BOT_POLICY,
@@ -65,6 +65,7 @@ export interface StoredImChatSettings {
 
 interface StoredBot {
   groups: Record<string, StoredImChatSettings>;
+  guestWikiDefault?: FeishuWikiSource;
   seeded?: true;
   appMode?: BotImFeishuAppMode;
   adminMemberIds?: string[];
@@ -195,9 +196,12 @@ function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): Stored
       rawAppMode === 'personal-agent' || rawAppMode === 'enterprise-self-built' ? rawAppMode : undefined;
     const rawAdmins = (bot as Record<string, unknown>).adminMemberIds;
     const adminMemberIds = rawAdmins !== undefined ? normalizeFeishuAdminMemberIds(rawAdmins) : [];
-    if (Object.keys(normalized).length > 0 || seeded || appMode || adminMemberIds.length > 0) {
+    const guestWikiDefault = channel === 'feishu' && botId.startsWith('conn-')
+      ? normalizeWikiDefault((bot as Record<string, unknown>).guestWikiDefault) : undefined;
+    if (Object.keys(normalized).length > 0 || seeded || appMode || adminMemberIds.length > 0 || guestWikiDefault) {
       doc.bots[botId] = {
         groups: normalized,
+        ...(guestWikiDefault ? { guestWikiDefault } : {}),
         ...(seeded ? { seeded: true as const } : {}),
         ...(appMode ? { appMode } : {}),
         ...(adminMemberIds.length > 0 ? { adminMemberIds } : {}),
@@ -381,12 +385,10 @@ export function writeImChatSettings(
   if (keep) nextGroups[chatId] = next;
   else delete nextGroups[chatId];
   const bots = { ...doc.bots };
-  if (Object.keys(nextGroups).length > 0 || bot?.seeded || bot?.appMode || (bot?.adminMemberIds && bot.adminMemberIds.length > 0)) {
+  if (Object.keys(nextGroups).length > 0 || bot?.seeded || bot?.appMode || bot?.guestWikiDefault || bot?.adminMemberIds?.length) {
     bots[botId] = {
+      ...bot,
       groups: nextGroups,
-      ...(bot?.seeded ? { seeded: true as const } : {}),
-      ...(bot?.appMode ? { appMode: bot.appMode } : {}),
-      ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
     };
   } else delete bots[botId];
   assertWriter?.();
@@ -410,6 +412,7 @@ export function seedImChatMembers(
     const previous = groups[chat.chatId];
     if (previous && previous.members !== null) continue;
     groups[chat.chatId] = {
+      ...previous,
       name: previous?.name ?? (chat.name?.trim().slice(0, MAX_NAME_LENGTH) || null),
       projectDir: previous?.projectDir ?? null,
       route: previous?.route ?? null,
@@ -427,10 +430,9 @@ export function seedImChatMembers(
       bots: {
         ...doc.bots,
         [botId]: {
+          ...bot,
           groups,
           seeded: true,
-          ...(bot?.appMode ? { appMode: bot.appMode } : {}),
-          ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
         },
       },
     },
@@ -496,9 +498,10 @@ export function writeFeishuAdminMemberIds(
   const bot = doc.bots[botKey];
   const groups = bot?.groups ?? {};
   const bots = { ...doc.bots };
-  if (normalized.length > 0 || Object.keys(groups).length > 0 || bot?.seeded || bot?.appMode) {
+  if (normalized.length > 0 || Object.keys(groups).length > 0 || bot?.seeded || bot?.appMode || bot?.guestWikiDefault) {
     bots[botKey] = {
       groups,
+      ...(bot?.guestWikiDefault ? { guestWikiDefault: bot.guestWikiDefault } : {}),
       ...(bot?.seeded ? { seeded: true as const } : {}),
       ...(bot?.appMode ? { appMode: bot.appMode } : {}),
       ...(normalized.length > 0 ? { adminMemberIds: normalized } : {}),
@@ -524,6 +527,37 @@ export function readPersonalFeishuGroupBotPolicy(
   return mergeBotAdminMemberIds(policyFromStored(stored), botAdmins);
 }
 
+function normalizeWikiDefault(value: unknown) {
+  if (!value || typeof value !== 'object' || 'chatId' in value) return;
+  return normalizeFeishuWikiSource(value);
+}
+
+export function writeFeishuGuestWikiDefault(
+  botKey: string, source: FeishuWikiSource | null, rootPath?: string, assertWriter?: () => void,
+): void {
+  const grant = normalizeWikiDefault(source);
+  if (!BOT_ID_RE.test(botKey) || !botKey.startsWith('conn-') || (source !== null && !grant)) {
+    throw new Error('IM_CHAT_SETTINGS_INVALID');
+  }
+  const doc = readDocumentStrict('feishu', rootPath);
+  const bot = doc.bots[botKey] ?? { groups: {} };
+  if (grant) bot.guestWikiDefault = grant;
+  else delete bot.guestWikiDefault;
+  if (grant || Object.keys(bot.groups).length || bot.appMode || bot.seeded || bot.adminMemberIds?.length) {
+    doc.bots[botKey] = bot;
+  } else {
+    delete doc.bots[botKey];
+  }
+  assertWriter?.();
+  writeDocument('feishu', doc, rootPath);
+}
+
+function withWikiDefault(policy: FeishuGroupBotPolicy, chatId: string, source?: FeishuWikiSource) {
+  if (!source || policy.guestWiki || policy.guestPermission !== 'read-only-project') return policy;
+  const guestWiki = normalizeFeishuGuestWiki({ ...source, chatId });
+  return guestWiki ? { ...policy, guestWiki } : policy;
+}
+
 export function readFeishuGroupBotPolicy(
   botKey: string,
   chatId: string,
@@ -531,8 +565,9 @@ export function readFeishuGroupBotPolicy(
   rootPath?: string,
 ): FeishuGroupBotPolicy {
   const stored = readImChatSettings('feishu', botKey, chatId, rootPath);
-  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
-  return mergeBotAdminMemberIds(policyFromStored(stored, fallback), botAdmins);
+  const bot = readDocument('feishu', rootPath).bots[botKey];
+  const policy = mergeBotAdminMemberIds(policyFromStored(stored, fallback), bot?.adminMemberIds ?? []);
+  return withWikiDefault(policy, chatId, bot?.guestWikiDefault);
 }
 
 export function listFeishuGroupBotPolicies(
@@ -540,11 +575,12 @@ export function listFeishuGroupBotPolicies(
   rootPath?: string,
 ): Record<string, FeishuGroupBotPolicy> {
   const entries = listImChatSettings('feishu', botKey, rootPath);
-  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
+  const bot = readDocument('feishu', rootPath).bots[botKey];
   const out: Record<string, FeishuGroupBotPolicy> = {};
   for (const { chatId, settings } of entries) {
     if (!isImChatId('feishu', chatId)) continue;
-    out[chatId] = mergeBotAdminMemberIds(policyFromStored(settings), botAdmins);
+    const policy = mergeBotAdminMemberIds(policyFromStored(settings), bot?.adminMemberIds ?? []);
+    out[chatId] = withWikiDefault(policy, chatId, bot?.guestWikiDefault);
   }
   return out;
 }
@@ -574,9 +610,8 @@ export function writeFeishuGroupBotPolicy(
     ...(patch.projectDir !== undefined ? { projectDir: merged.projectDir ?? null } : {}),
     summaryEnabled: merged.summaryEnabled ?? false,
   };
-  const saved = writeImChatSettings('feishu', botKey, chatId, update, name, rootPath, assertWriter);
-  const botAdmins = readFeishuAdminMemberIds(botKey, rootPath);
-  return mergeBotAdminMemberIds(policyFromStored(saved), botAdmins);
+  writeImChatSettings('feishu', botKey, chatId, update, name, rootPath, assertWriter);
+  return readFeishuGroupBotPolicy(botKey, chatId, {}, rootPath);
 }
 
 export function readFeishuAppMode(
@@ -600,17 +635,13 @@ export function writeFeishuAppMode(
   const bots = { ...doc.bots };
   if (mode) {
     bots[botKey] = {
+      ...bot,
       groups,
-      ...(bot?.seeded ? { seeded: true as const } : {}),
       appMode: mode,
-      ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
     };
-  } else if (Object.keys(groups).length > 0 || bot?.seeded || (bot?.adminMemberIds && bot.adminMemberIds.length > 0)) {
-    bots[botKey] = {
-      groups,
-      ...(bot?.seeded ? { seeded: true as const } : {}),
-      ...(bot?.adminMemberIds && bot.adminMemberIds.length > 0 ? { adminMemberIds: [...bot.adminMemberIds] } : {}),
-    };
+  } else if (Object.keys(groups).length > 0 || bot?.seeded || bot?.adminMemberIds?.length || bot?.guestWikiDefault) {
+    bots[botKey] = { ...bot, groups };
+    delete bots[botKey].appMode;
   } else {
     delete bots[botKey];
   }

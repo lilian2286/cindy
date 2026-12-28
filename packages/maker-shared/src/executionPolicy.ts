@@ -451,25 +451,35 @@ export type ImBotAdapterChannel =
 
 export type ExternalGroupGuestPermission = 'chat' | 'read-only-project' | 'auto' | 'same-as-owner';
 
-export interface FeishuGuestWiki {
+export interface FeishuWikiSource {
   readonly appId: string;
   readonly companionId: string;
-  readonly chatId: string;
   readonly spaces: 'all' | readonly string[];
 }
 
-export function normalizeFeishuGuestWiki(value: unknown): FeishuGuestWiki | undefined {
+export interface FeishuGuestWiki extends FeishuWikiSource {
+  readonly chatId: string;
+}
+
+export function normalizeFeishuWikiSource(value: unknown): FeishuWikiSource | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const { appId, companionId, chatId, spaces } = value as Record<string, unknown>;
+  const { appId, companionId, spaces } = value as Record<string, unknown>;
   if (typeof appId !== 'string' || !/^cli_[a-zA-Z0-9_-]{1,120}$/.test(appId)
-    || typeof companionId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(companionId)
-    || typeof chatId !== 'string' || !/^oc_[a-zA-Z0-9_-]{1,128}$/.test(chatId)) return;
+    || typeof companionId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(companionId)) return;
   if (spaces !== 'all' && (!Array.isArray(spaces) || !spaces.length || spaces.length > 50
     || !spaces.every(id => typeof id === 'string' && /^[1-9][0-9]{0,23}$/.test(id)))) return;
   return Object.freeze({
-    appId, companionId, chatId,
+    appId, companionId,
     spaces: spaces === 'all' ? spaces : Object.freeze([...new Set<string>(spaces)]),
   });
+}
+
+export function normalizeFeishuGuestWiki(value: unknown): FeishuGuestWiki | undefined {
+  const source = normalizeFeishuWikiSource(value);
+  if (!source) return;
+  const { chatId } = value as Record<string, unknown>;
+  if (typeof chatId !== 'string' || !/^oc_[a-zA-Z0-9_-]{1,128}$/.test(chatId)) return;
+  return Object.freeze({ ...source, chatId });
 }
 
 export interface ExternalGroupPolicySettings {

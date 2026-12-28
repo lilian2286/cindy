@@ -24,7 +24,9 @@ import {
   writeFeishuAdminMemberIds,
   writeImChatSettings,
   writeFeishuAppMode,
+  writeFeishuGuestWikiDefault,
   writeFeishuGroupBotPolicy,
+  seedImChatMembers,
 } from '../../shared/chatSettingsStore';
 import {
   evaluateFeishuGroupPermissionInteraction,
@@ -118,6 +120,60 @@ describe('chatSettingsStore Feishu group policy & appMode persistence', () => {
     writeImChatSettings('feishu', key, chat, { guestWiki: null }, null, tmpDir);
     expect(read().guestWiki).toBeUndefined();
     expect(read().groupActivation).toBe('always');
+  });
+
+  it('applies a connection Wiki default to existing and future groups only on the selected companion', () => {
+    const key = feishuConnectionSettingsKey('conn01');
+    const source = { appId: 'cli_demo', companionId: 'bot-demo', spaces: 'all' as const };
+    const read = (chat: string) => readFeishuGroupBotPolicy(key, chat, {}, tmpDir);
+    writeFeishuGroupBotPolicy(key, 'oc_current', { groupActivation: 'always' }, null, tmpDir);
+    writeFeishuGuestWikiDefault(key, source, tmpDir);
+    writeFeishuAdminMemberIds(key, ['ou_admin'], tmpDir);
+    writeFeishuAppMode(key, 'enterprise-self-built', tmpDir);
+    chatSettingsTesting.resetCache();
+    expect(read('oc_current')).toMatchObject({ guestWiki: { ...source, chatId: 'oc_current' }, groupActivation: 'always' });
+    const fresh = read('oc_future');
+    expect(fresh).toMatchObject({
+      guestWiki: { ...source, chatId: 'oc_future' }, guestPermission: 'read-only-project',
+      allowGuestMemory: false, adminMemberIds: ['ou_admin'], groupActivation: 'mention',
+    });
+    const guest = resolveFeishuGroupTurn({ policy: fresh, senderId: 'ou_guest', isOwner: false });
+    expect(guest.subject).toMatchObject({ policy: { guestWiki: fresh.guestWiki } });
+    expect(guest.sendOptions.toolsDisabled).toBe(true);
+    expect(readFeishuGroupBotPolicy('conn-else', 'oc_future', {}, tmpDir).guestWiki).toBeUndefined();
+    expect(readPersonalFeishuGroupBotPolicy('cli_demo', 'oc_future', tmpDir)).toBeUndefined();
+    expect(read('ou_dm').guestWiki).toBeUndefined();
+    expect(() => writeFeishuGuestWikiDefault('cli_demo', source, tmpDir)).toThrow('IM_CHAT_SETTINGS_INVALID');
+    const wrong = { ...source, chatId: 'oc_current' };
+    expect(() => writeFeishuGuestWikiDefault(key, wrong, tmpDir)).toThrow('IM_CHAT_SETTINGS_INVALID');
+    writeFeishuGroupBotPolicy(key, 'oc_chat', { guestPermission: 'chat' }, null, tmpDir);
+    expect(read('oc_chat').guestWiki).toBeUndefined();
+    writeFeishuGroupBotPolicy(key, 'oc_limited', { guestWiki: { ...source, chatId: 'oc_limited', spaces: ['123'] } }, null, tmpDir);
+    expect(read('oc_limited').guestWiki?.spaces).toEqual(['123']);
+    expect(listFeishuGroupBotPolicies(key, tmpDir).oc_current?.guestWiki?.spaces).toBe('all');
+    writeFeishuAppMode(key, null, tmpDir);
+    seedImChatMembers('feishu', key, [{ chatId: 'oc_current', name: 'Current' }], tmpDir);
+    expect(read('oc_current').groupActivation).toBe('always');
+    expect(read('oc_future').guestWiki?.spaces).toBe('all');
+    writeFeishuGuestWikiDefault(key, null, tmpDir);
+    chatSettingsTesting.resetCache();
+    expect(read('oc_current').guestWiki).toBeUndefined();
+    expect(read('oc_future').guestWiki).toBeUndefined();
+    expect(read('oc_limited').guestWiki?.spaces).toEqual(['123']);
+    expect(read('oc_future').adminMemberIds).toEqual(['ou_admin']);
+  });
+
+  it('persists the default even without saved groups and fails closed on a malformed grant', () => {
+    const key = feishuConnectionSettingsKey('connection');
+    const source = { appId: 'cli_demo', companionId: 'bot-demo', spaces: 'all' as const };
+    writeFeishuGuestWikiDefault(key, source, tmpDir);
+    writeFeishuAdminMemberIds(key, [], tmpDir);
+    writeFeishuAppMode(key, null, tmpDir);
+    chatSettingsTesting.resetCache();
+    expect(readFeishuGroupBotPolicy(key, 'oc_first', {}, tmpDir).guestWiki?.spaces).toBe('all');
+    expect(() => writeFeishuGuestWikiDefault(key, { ...source, spaces: [] }, tmpDir)).toThrow('IM_CHAT_SETTINGS_INVALID');
+    writeFeishuGuestWikiDefault(key, null, tmpDir);
+    expect(readFeishuGroupBotPolicy(key, 'oc_first', {}, tmpDir).guestWiki).toBeUndefined();
   });
 
   it('persists and reads back per-group Feishu policies and appMode without breaking legacy JSON', () => {
