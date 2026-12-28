@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   im: {
     reactToMessage: vi.fn(),
+    allowsAutomaticReactions: vi.fn(() => true),
     removeMessageReaction: vi.fn(),
     sendText: vi.fn(),
     sendMarkdownText: vi.fn(),
@@ -1261,7 +1262,8 @@ describe('turnRunner: connection handed to a companion bot', () => {
     return { send, inputFor, bound, id, close, policy, callApi };
   }
 
-  function managedGroup() {
+  function managedGroup(withCards = false) {
+    const cards: { id: string; kind: string; json: string; source: string }[] = [];
     const { inputFor, policy } = groupReaderFixture(['/work/client']);
     const log: string[] = [];
     const deliveries: string[] = [];
@@ -1272,8 +1274,10 @@ describe('turnRunner: connection handed to a companion bot', () => {
     let mainPeak = 0;
     let workerPeak = 0;
     let generation = 0;
+    const busy = vi.fn(() => false);
+    const prepare = vi.fn(async (event: IMMessageEvent) => ({ agentText: event.text }));
     const adapter: ImChannelAdapter = {
-      ...fakeAdapter, channel: 'feishu',
+      ...fakeAdapter, channel: 'feishu', prepareAgentTurnText: prepare,
       channelToolScopeFor(event) {
         const scope = inputFor(event.speaker!.id, event.text).channelToolScope!;
         return { ...scope, triggerMessageId: event.messageId, laneUserId: event.senderId,
@@ -1294,6 +1298,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
       }
       const session = await original(opts);
       const h = harnesses.get(id)!;
+      vi.mocked(session.isTurnRunning).mockImplementation(busy);
       h.send.mockImplementation(async (message, opts) => {
         opts!.onTurnReserved?.(++generation);
         await opts!.beforeProviderStart!();
@@ -1324,6 +1329,20 @@ describe('turnRunner: connection handed to a companion bot', () => {
         readResult: key => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
       },
       warn: vi.fn(),
+      cards: withCards ? {
+        resultOnly: () => false,
+        async create(o, card, _uuid, check) {
+          check();
+          const id = 'card-' + o.message;
+          cards.push({ id, kind: 'create', json: JSON.stringify(card), source: [o.chat, o.thread, o.message].join('/') });
+          return id;
+        },
+        async patch(o, id, card, check) {
+          check();
+          cards.push({ id, kind: 'patch', json: JSON.stringify(card), source: [o.chat, o.thread, o.message].join('/') });
+          return true;
+        },
+      } : undefined,
       async prepare(origin, text, request) {
         receive({ channelName: 'feishu', senderId: 'g/' + origin.chat + '/' + origin.thread,
           contextId: origin.app, invoked: true, text, attachments: [], unsupported: [], chatId: origin.chat,
@@ -1347,9 +1366,127 @@ describe('turnRunner: connection handed to a companion bot', () => {
       h.emit({ type: 'text', data: { text: 'answer ' + label, isFinal: true } } as AgentEvent);
       h.emit({ type: 'done', data: {} } as AgentEvent);
     };
-    return { queue, submit, done, active, deliveries, access, sessions, log, policy,
+    return { queue, submit, done, active, deliveries, access, sessions, log, policy, busy, prepare, cards,
       fail: (sender: string) => { failMember = sender; }, peaks: () => [workerPeak, mainPeak] };
   }
+
+  it('defers 54 busy attempts without toggling the processing reaction and clears it once after admission', async () => {
+    vi.useFakeTimers();
+    const f = managedGroup();
+    try {
+      f.busy.mockReturnValue(true);
+      const id = f.submit('X', '短问 X');
+      expect(f.submit('X', '短问 X')).toBe(id);
+      await vi.advanceTimersByTimeAsync(26_750);
+      expect(f.prepare).toHaveBeenCalledTimes(54);
+      expect(f.active.size).toBe(0);
+      expect(mocks.im.reactToMessage).not.toHaveBeenCalled();
+      expect(mocks.im.removeMessageReaction).not.toHaveBeenCalled();
+      f.busy.mockReturnValue(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.log).toEqual(['start X']);
+      expect(mocks.im.reactToMessage).toHaveBeenCalledExactlyOnceWith('om_X', '👀');
+      f.done('X');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.deliveries).toEqual(['oc_team/omt_topic/om_X/answer X']);
+      expect(mocks.im.removeMessageReaction).toHaveBeenCalledExactlyOnceWith('om_X', '👀');
+      expect(f.submit('X', '短问 X')).toBe(id);
+      expect(mocks.im.reactToMessage).toHaveBeenCalledOnce();
+    } finally {
+      f.queue.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('routes two independent worker cards through real turns, keeping public openers and filtering private events', async () => {
+    vi.useFakeTimers();
+    const f = managedGroup(true);
+    try {
+      f.submit('A', '写代码实现功能 A');
+      f.submit('B', '深入排查故障 B', 'ou_second');
+      f.submit('C', '普通群友的问题 C');
+      f.submit('D', '下一条 D', 'ou_second');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.log).toEqual(['start A', 'start B', 'start C']);
+      for (const label of ['A', 'B']) {
+        const session = f.active.get(label)!;
+        session.emit({ type: 'thinking', data: { text: 'private reasoning' } } as AgentEvent);
+        session.emit({ type: 'text', data: { text: '我先核对 ' + label, isFinal: true } } as AgentEvent);
+        session.emit({ type: 'tool_use', data: {
+          toolName: 'private_tool', toolUseId: label, input: { file: 'private_path' },
+        } } as AgentEvent);
+      }
+      await vi.advanceTimersByTimeAsync(5);
+      expect(f.deliveries).toEqual(['oc_team/omt_topic/om_A/我先核对 A', 'oc_team/omt_topic/om_B/我先核对 B']);
+      expect(f.cards.map(c => c.id)).toEqual(['card-om_A', 'card-om_B']);
+      f.done('C');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(f.peaks()).toEqual([2, 1]);
+      expect(f.active.has('D')).toBe(true);
+      const a = f.active.get('A')!;
+      a.emit({ type: 'text', data: { text: 'private generation' }, sessionTurnGeneration: -1 } as AgentEvent);
+      a.emit({ type: 'text', data: { text: 'private wake' }, turnOrigin: { kind: 'scheduler' } } as AgentEvent);
+      a.emit({ type: 'tool_use', data: { toolName: 'private_next', toolUseId: 'step-2', input: {} } } as AgentEvent);
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(f.cards.filter(c => c.kind === 'patch').map(c => c.id)).toEqual(['card-om_A']);
+      for (const label of ['B', 'A', 'D']) {
+        f.done(label);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(f.cards.filter(c => c.json.includes('answer ')).map(c => [c.kind, c.id, c.source])).toEqual([
+        ['create', 'card-om_C', 'oc_team/omt_topic/om_C'],
+        ['patch', 'card-om_B', 'oc_team/omt_topic/om_B'],
+        ['patch', 'card-om_A', 'oc_team/omt_topic/om_A'],
+        ['create', 'card-om_D', 'oc_team/omt_topic/om_D'],
+      ]);
+      for (const c of f.cards.filter(c => c.json.includes('answer '))) {
+        expect(c.json).toContain('answer ' + c.id.slice(-1));
+      }
+      expect(f.cards).toHaveLength(7);
+      expect(JSON.stringify(f.cards)).not.toMatch(/private|我先核对/);
+      expect(f.deliveries).toHaveLength(2);
+      expect(mocks.im.reactToMessage).toHaveBeenCalledTimes(4);
+      expect(mocks.im.removeMessageReaction).toHaveBeenCalledTimes(4);
+      expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    } finally {
+      f.queue.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('cleans up a slow acknowledgement once after cancel without toggling it on late events', async () => {
+    let release!: (id: string) => void;
+    mocks.im.reactToMessage.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const f = managedGroup();
+    try {
+      f.submit('X', '短问 X');
+      await vi.waitFor(() => expect(f.active.has('X')).toBe(true));
+      expect(mocks.im.reactToMessage).toHaveBeenCalledOnce();
+      f.queue.close();
+      release('own-reaction');
+      await vi.waitFor(() => expect(mocks.im.removeMessageReaction).toHaveBeenCalledExactlyOnceWith('om_X', 'own-reaction'));
+      f.done('X');
+      expect(mocks.im.reactToMessage).toHaveBeenCalledOnce();
+      expect(mocks.im.removeMessageReaction).toHaveBeenCalledOnce();
+    } finally { f.queue.close(); }
+  });
+
+  it('honors disabled automatic reactions and does not react on a rejected admission', async () => {
+    mocks.im.allowsAutomaticReactions.mockReturnValueOnce(false);
+    const f = managedGroup();
+    try {
+      f.fail('ou_other');
+      f.submit('A', '短问 A', 'ou_other');
+      f.submit('B', '短问 B');
+      await vi.waitFor(() => expect(f.active.has('B')).toBe(true));
+      f.done('B');
+      await vi.waitFor(() => expect(f.deliveries).toHaveLength(2));
+      expect(mocks.im.reactToMessage).not.toHaveBeenCalled();
+      expect(mocks.im.removeMessageReaction).not.toHaveBeenCalled();
+    } finally { f.queue.close(); }
+  });
 
   it('overlaps two real worker lanes, answers short input first and serializes the main lane', async () => {
     const f = managedGroup();

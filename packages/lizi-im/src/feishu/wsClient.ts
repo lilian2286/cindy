@@ -35,7 +35,7 @@ function createWsState() {
     botOpenIdRetry: new ConnectionRetry(),
     retryStart: null as (() => void) | null,
     acceptingInbound: false,
-    dispatchConfig: undefined as { binding(): string; policy(chat: string): unknown } | undefined,
+    dispatchConfig: undefined as { binding(): string; policy(chat: string): unknown; resultOnly(): boolean } | undefined,
     dispatch: undefined as ReturnType<typeof createGroupDispatch<RawMessageEvent>> | undefined,
     lifecycleGeneration: 0,
     conflictTransitionGeneration: null as number | null,
@@ -849,7 +849,12 @@ function currentDispatch() {
       messageId: origin.message, chatId: origin.chat, senderOpenId: origin.sender, isGroup: true,
       mentionedBot: true, request,
     }),
-    reply: outbound.replyToRequest,
+    reply: bindScope(scope, outbound.replyToRequest),
+    cards: {
+      resultOnly: config.resultOnly,
+      create: bindScope(scope, outbound.replyCardToRequest),
+      patch: bindScope(scope, outbound.patchRequestCard),
+    },
     warn: reason => getLog().warn('[feishu/wsClient] ' + reason),
   });
   return state.dispatch;
@@ -863,11 +868,13 @@ function resumeDispatch() {
   });
 }
 
-export function enableGroupDispatch(binding: () => string, policy: (chat: string) => unknown) {
+export function enableGroupDispatch(
+  binding: () => string, policy: (chat: string) => unknown, resultOnly: () => boolean = () => false,
+) {
   const state = S();
   state.dispatch?.close();
   state.dispatch = undefined;
-  const config = { binding, policy };
+  const config = { binding, policy, resultOnly };
   state.dispatchConfig = config;
   if (state.currentStatus === 'connected') resumeDispatch();
   return () => {

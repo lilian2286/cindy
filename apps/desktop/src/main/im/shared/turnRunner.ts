@@ -1694,7 +1694,7 @@ export function createTurnRunner(
     const ackReactionIdPromise: Promise<string | null> | null =
       args.ackReactionIdPromise !== undefined
         ? args.ackReactionIdPromise
-        : userMessageId
+        : userMessageId && !args.feishuRequest
           ? ackProcessing(userMessageId)
           : null;
 
@@ -2024,6 +2024,14 @@ export function createTurnRunner(
 
     const dispatch = await dispatchQueuedSend(state, userId, item, preWire.finish);
     if (dispatch.kind !== 'accepted') return dispatch;
+    if (args.feishuRequest && userMessageId && state.queue[0] === turn && !turn.done && !turn.stopRequested) {
+      try {
+        args.feishuRequest.check();
+        turn.ackReactionIdPromise ??= ackProcessing(userMessageId);
+      } catch {
+        log.debug('skipped stale Feishu processing reaction');
+      }
+    }
     return {
       kind: 'accepted',
       sessionId: row.id,
@@ -2032,6 +2040,7 @@ export function createTurnRunner(
       ...(args.feishuRequest ? { cancel: () => {
         if (state.queue[0] !== turn || turn.done || turn.stopRequested) return;
         turn.stopRequested = true;
+        void cancelAckReaction(turn);
         turn.permissionWait?.abort();
         void state.makerSession.abort().catch(() => log.warn('IM_JOB_ABORT_FAILED'));
       } } : {}),
@@ -4094,6 +4103,7 @@ export function createTurnRunner(
   }
 
   function replaceAckReaction(turn: TurnState, emoji: string): void {
+    if (turn.feishuRequest) return;
     const messageId = turn.userMessageId;
     if (!messageId) return;
     const previous = turn.ackReactionIdPromise;
@@ -4546,7 +4556,8 @@ export function createTurnRunner(
     let next: string | null = null;
     for (const value of turn.pendingInteractionNotices.values()) next = value;
     if (turn.presenter.setInteractionNotice(next) && !turn.done && state.queue[0] === turn) {
-      replaceTurnStream(turn.streamingHandle, turn);
+      if (turn.feishuRequest) void ensureStreamingHandle(turn);
+      else replaceTurnStream(turn.streamingHandle, turn);
     }
   }
 
@@ -5054,7 +5065,7 @@ export function createTurnRunner(
     turn.resolveTerminal = null;
     resolve({
       kind: turn.terminalKind,
-      text: turn.presenter.wholeText(),
+      text: turn.feishuRequest ? composeOutboundBody(turn.presenter.wholeText(), true) : turn.presenter.wholeText(),
       completedAt: Date.now(),
       ...(turn.terminalErrorCode ? { errorCode: turn.terminalErrorCode } : {}),
     });
@@ -5583,7 +5594,18 @@ export function createTurnRunner(
   }
 
   function ensureStreamingHandle(turn: TurnState): Promise<StreamingTextHandle | null> {
-    if (turn.feishuRequest) return Promise.resolve(null);
+    if (turn.feishuRequest) {
+      if (!turn.done && !turn.stopRequested) {
+        const activity = turn.presenter.activity;
+        turn.feishuRequest.progress({
+          phase: activity.interactionNotice ? 'waiting' : activity.writing ? 'writing' : 'tool',
+          steps: activity.totalSteps,
+          text: composeOutboundBody(turn.presenter.wholeText(), false),
+          plan: turn.presenter.planSnapshot(),
+        });
+      }
+      return Promise.resolve(null);
+    }
     if (turn.streamingHandle) return Promise.resolve(turn.streamingHandle);
     if (turn.streamingStartFailed) return Promise.resolve(null);
     if (turn.streamingHandlePromise) return turn.streamingHandlePromise;

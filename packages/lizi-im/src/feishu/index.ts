@@ -974,7 +974,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   enableGroupDispatch(binding: () => string, policy: (chat: string) => unknown) {
-    return wsClient.enableGroupDispatch(binding, policy);
+    return wsClient.enableGroupDispatch(binding, policy, this.resultOnlyReplies);
   }
 
   cardBindingGeneration(create = false): string | null {

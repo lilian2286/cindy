@@ -406,7 +406,7 @@ export function createMessageHandler(
       ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
       : isCommandAuthorized(event);
     if (adapter.prepareAgentTurnText) {
-      handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
+      handedOverAck = event.messageId && !event.feishuRequest ? ackProcessingEarly(im, event.messageId) : null;
       try {
         if (!notificationSessionId && !event.delivery && !event.feishuRequest) {
           event.assertCurrent?.();

@@ -30,6 +30,7 @@ import type {
   SendFileResult,
 } from '../types.js';
 import type { BotCredentials } from './internal-types.js';
+import type { GroupOrigin } from './groupDispatch.js';
 
 const FEISHU_FILE_SIZE_LIMIT = 30 * 1024 * 1024;
 const FEISHU_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -1077,22 +1078,75 @@ export function sendDirectText(userId: string, text: string): Promise<{ messageI
   return createMessage({ kind: 'open_id', id: userId }, 'text', JSON.stringify({ text }));
 }
 
-export async function replyToRequest(
-  origin: import('./groupDispatch.js').GroupOrigin, text: string, uuid: string, check: () => void,
-): Promise<string> {
+function groupRequestClient(origin: GroupOrigin, check: () => void) {
   check();
   const account = getBoundCreds();
-  if (!account || account.appId !== origin.app || account.service !== origin.service) throw new Error('IM_REQUEST_ACCOUNT_CHANGED');
-  const res = await ensureClient().im.v1.message.reply({
+  if (!account || account.appId !== origin.app || account.service !== origin.service) {
+    throw new Error('IM_REQUEST_ACCOUNT_CHANGED');
+  }
+  return ensureClient();
+}
+
+async function postGroupReply(
+  origin: GroupOrigin, kind: 'text' | 'interactive', content: unknown, uuid: string, check: () => void,
+): Promise<string> {
+  const client = groupRequestClient(origin, check);
+  const res = await client.im.v1.message.reply({
     path: { message_id: origin.message },
-    data: { content: JSON.stringify({ text }), msg_type: 'text', uuid,
+    data: { content: JSON.stringify(content), msg_type: kind, uuid,
       ...(origin.thread ? { reply_in_thread: true } : {}) },
   });
-  check();
+  if (groupRequestClient(origin, check) !== client) throw new Error('IM_REQUEST_ACCOUNT_CHANGED');
+  if (res.code && !res.data?.message_id) throw new RejectedMessagePost(res.code);
   if (res.code || !res.data?.message_id || (res.data.chat_id && res.data.chat_id !== origin.chat)
-    || (origin.thread && res.data.thread_id && res.data.thread_id !== origin.thread))
+    || (origin.thread && res.data.thread_id && res.data.thread_id !== origin.thread)) {
     throw new Error('IM_REQUEST_REPLY_FAILED');
+  }
   return res.data.message_id;
+}
+
+export function replyToRequest(
+  origin: GroupOrigin, text: string, uuid: string, check: () => void,
+): Promise<string> {
+  return postGroupReply(origin, 'text', { text }, uuid, check);
+}
+
+function cardRejected(error: unknown) {
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  if (status === 429 || status === 408 || (status && status >= 500) || isUncertainOpenThreadError(error)) return false;
+  const rejected = rejectedMessagePost(error);
+  return !!rejected && rejected.code >= 10000 && ![99991400, 99991401, 99991402].includes(rejected.code);
+}
+
+export async function replyCardToRequest(
+  origin: GroupOrigin, card: unknown, uuid: string, check: () => void,
+): Promise<string | null> {
+  try {
+    return await postGroupReply(origin, 'interactive', card, uuid, check);
+  } catch (error) {
+    if (!cardRejected(error)) throw error;
+    check();
+    return null;
+  }
+}
+
+export async function patchRequestCard(
+  origin: GroupOrigin, message: string, card: unknown, check: () => void,
+): Promise<boolean> {
+  const client = groupRequestClient(origin, check);
+  try {
+    const res = await client.im.v1.message.patch({
+      path: { message_id: message },
+      data: { content: JSON.stringify(card) },
+    });
+    if (groupRequestClient(origin, check) !== client) throw new Error('IM_REQUEST_ACCOUNT_CHANGED');
+    if (res.code) throw new RejectedMessagePost(res.code);
+    return true;
+  } catch (error) {
+    if (!cardRejected(error)) throw error;
+    check();
+    return false;
+  }
 }
 
 export async function replyText(
@@ -1750,10 +1804,10 @@ function realPathIfInode(
     const realPath = fs.realpathSync.native(candidate);
     if (isSyntheticFdPath(realPath)) return null;
     const leaf = fs.statSync(realPath, { bigint: true });
-    if (String(leaf.dev) === identity.dev && String(leaf.ino) === identity.ino) return realPath;
+    return String(leaf.dev) === identity.dev && String(leaf.ino) === identity.ino ? realPath : null;
   } catch {
+    return null;
   }
-  return null;
 }
 
 function runHandlePathHelper(
@@ -2088,6 +2142,7 @@ function windowsHandleContainmentNative(
       try {
         api.closeHandle(opened[index]!);
       } catch {
+        continue;
       }
     }
   }
@@ -2216,6 +2271,7 @@ function linuxHandleContainment(
       try {
         fs.closeSync(fd);
       } catch {
+        continue;
       }
     }
   }

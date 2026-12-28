@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IMHost } from '../types.js';
+import { buildMarkdownCardV2 } from './cards.js';
+import { fitsOneCard } from './cardLayout.js';
+import {
+  createGroupPreview, splitGroupAnswer, withoutOpener,
+  type GroupCardPorts, type GroupCardState, type GroupProgress,
+} from './groupCards.js';
 
 export type GroupOrigin = {
   app: string; service: string; chat: string; thread: string; message: string; sender: string;
@@ -13,6 +19,7 @@ export interface GroupRequest {
   assign(session: string): void;
   start(session: string, worker: boolean): void;
   watch(terminal: Promise<Terminal>, cancel?: () => void): void;
+  progress(progress: GroupProgress): void;
   reply(message: string): void;
   reject(message?: string): void;
   defer(): void;
@@ -24,12 +31,15 @@ type Entry<T> = {
   id: string; origin: GroupOrigin; identity: string; authority: string; created: number;
   state: State; payload?: T; session?: string; worker?: boolean; answer?: string;
   part?: number; sendingAt?: number; attempts?: number;
+  card?: GroupCardState;
 };
 type Live = {
   run?: () => Promise<void> | void;
   finishing?: boolean; deferred?: boolean; control?: boolean;
   busy?: boolean; detached?: boolean; watched?: boolean; cancel?: () => void;
   timer?: ReturnType<typeof setTimeout>;
+  preview?: ReturnType<typeof createGroupPreview>;
+  latest?: GroupProgress;
 };
 type Ports<T> = {
   secrets: IMHost['secrets']; prefix: string;
@@ -38,6 +48,7 @@ type Ports<T> = {
   authority(origin: GroupOrigin): string | null;
   prepare(origin: GroupOrigin, payload: T, request: GroupRequest): Promise<boolean>;
   reply(origin: GroupOrigin, text: string, uuid: string, check: () => void): Promise<string>;
+  cards?: GroupCardPorts;
   warn(reason: string): void;
 };
 
@@ -104,6 +115,7 @@ export function createGroupDispatch<T>(ports: Ports<T>) {
     return valid(row) && ports.authority(row.origin) === row.authority;
   }
   function release(row: Entry<T>) {
+    live.get(row.id)?.preview?.stop();
     clearTimeout(live.get(row.id)?.timer);
     live.delete(row.id);
     queueMicrotask(() => pump(lane(row)));
@@ -118,25 +130,104 @@ export function createGroupDispatch<T>(ports: Ports<T>) {
     timer.unref?.();
     retries.set(row.id, timer);
   }
-  async function deliver(row: Entry<T>) {
+  async function publish(id: string, opener: string, card: unknown) {
+    const first = find(id);
+    const cards = ports.cards;
+    if (!first || !cards || cards.resultOnly() || first.state !== 'running'
+      || first.card?.disabled || first.card?.pendingAt || !authorized(first)) return;
+    const current = () => {
+      const row = find(id);
+      if (!row || row.authority !== first.authority || !authorized(row)) throw new Error('IM_REQUEST_EXPIRED');
+      return row;
+    };
+    const check = () => { current(); };
+    const saveCard = (patch: GroupCardState) => {
+      const row = current();
+      return update(row, { card: { ...row.card, ...patch } });
+    };
+    if (first.card?.message) {
+      if (!await cards.patch(first.origin, first.card.message, card, check)) saveCard({ disabled: true });
+      return;
+    }
+    if (!first.card?.opener) {
+      const sent = await ports.reply(first.origin, opener, digest([id, 'intro']).slice(0, 32), check);
+      if (!sent) throw new Error('IM_REQUEST_NO_RECEIPT');
+      saveCard({ opener });
+    }
+    if (current().state !== 'running' || cards.resultOnly()) return;
+    saveCard({ pendingAt: Date.now() });
+    const message = await cards.create(first.origin, card, cardUuid(id, 0), check);
+    if (message === null) saveCard({ disabled: true, pendingAt: undefined });
+    else if (message) saveCard({ message, pendingAt: undefined });
+  }
+
+  function cardUuid(id: string, index: number) {
+    return digest([id, 'card', index]).slice(0, 32);
+  }
+
+  async function deliver(row: Entry<T>, pending?: Promise<void>) {
     if (closed || sending.has(row.id) || !ports.current()) return;
     sending.add(row.id);
+    let parts: string[] | undefined;
     try {
+      if (pending) {
+        await pending;
+        const latest = find(row.id);
+        if (!latest || closed) return;
+        row = latest;
+      }
       while (entries.includes(row) && (row.state === 'reply' || row.state === 'sending')) {
         if (!authorized(row)) return complete(row, 'revoked');
-        if (row.sendingAt && Date.now() - row.sendingAt >= retryWindow) {
+        const sendingAt = row.sendingAt ?? row.card?.pendingAt ?? Date.now();
+        if (Date.now() - sendingAt >= retryWindow) {
           update(row, { state: 'uncertain' });
           ports.warn('IM_REQUEST_DELIVERY_UNCERTAIN');
           return;
+        }
+        row = update(row, { state: 'sending', sendingAt, attempts: (row.attempts ?? 0) + 1 });
+        const check = () => {
+          if (!authorized(row)) throw new Error('IM_REQUEST_EXPIRED');
+        };
+        if (row.card && ports.cards) {
+          const state = row.card;
+          const index = state.index ?? 0;
+          parts ??= splitGroupAnswer(withoutOpener(row.answer!, state.opener));
+          const chunk = parts[index];
+          if (chunk === undefined) throw new Error('IM_REQUEST_PART_MISSING');
+          const card = buildMarkdownCardV2(chunk);
+          const message = index === 0 ? state.message : undefined;
+          let receipt: string | null = null;
+          if (!state.disabled && fitsOneCard(card, chunk)) {
+            if (message) {
+              if (await ports.cards.patch(row.origin, message, card, check)) receipt = message;
+            } else {
+              receipt = await ports.cards.create(row.origin, card, cardUuid(row.id, index), check);
+              check();
+              if (receipt && state.pendingAt !== undefined) {
+                row = update(row, { card: { ...state, message: receipt, pendingAt: undefined } });
+                if (!await ports.cards.patch(row.origin, receipt, card, check)) receipt = null;
+              }
+            }
+            check();
+          }
+          if (receipt === null) {
+            if (!row.card?.message && (state.pendingAt !== undefined || (row.attempts ?? 0) > 1)) {
+              throw new Error('IM_REQUEST_NO_RECEIPT');
+            }
+            row = update(row, { state: 'reply', card: undefined, answer: parts.slice(index).join('\n'),
+              part: 0, sendingAt: undefined, attempts: 0 });
+            continue;
+          }
+          if (!receipt) throw new Error('IM_REQUEST_NO_RECEIPT');
+          if (index + 1 === parts.length) return complete(row, receipt);
+          row = update(row, { state: 'reply', card: { index: index + 1, opener: state.opener },
+            sendingAt: undefined, attempts: 0 });
+          continue;
         }
         const start = row.part ?? 0;
         const text = row.answer!;
         let end = Math.min(start + maxPart, text.length);
         if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
-        row = update(row, { state: 'sending', sendingAt: row.sendingAt ?? Date.now(), attempts: (row.attempts ?? 0) + 1 });
-        const check = () => {
-          if (!authorized(row)) throw new Error('IM_REQUEST_EXPIRED');
-        };
         const result = await ports.reply(row.origin, text.slice(start, end), digest([row.id, start]).slice(0, 32), check);
         check();
         if (!result) throw new Error('IM_REQUEST_NO_RECEIPT');
@@ -165,10 +256,12 @@ export function createGroupDispatch<T>(ports: Ports<T>) {
       const authority = ports.authority(row.origin);
       if (!authority) return complete(row, 'revoked');
       if (!answer) return complete(row, 'handled');
+      const pending = live.get(id)?.preview?.stop();
       const next = update(row, { state: 'reply', payload: undefined, authority,
+        ...(ports.cards ? { card: row.card ?? {} } : {}),
         answer: authority !== row.authority ? changed : answer });
       release(next);
-      void deliver(next);
+      void deliver(next, pending);
     } catch {
       ports.warn('IM_REQUEST_FINISH_PENDING');
       if (!closed && live.has(id)) {
@@ -240,11 +333,23 @@ export function createGroupDispatch<T>(ports: Ports<T>) {
         if (live.get(id) !== job) { cancel?.(); return; }
         job.watched = true;
         job.cancel = cancel;
+        const entry = find(id);
+        if (ports.cards && entry?.state === 'running' && !ports.cards.resultOnly()) {
+          job.preview = createGroupPreview(!!entry.worker, (opener, card) => publish(id, opener, card),
+            () => ports.warn('IM_REQUEST_PREVIEW_FAILED'));
+          if (job.latest) job.preview.update(job.latest);
+          job.latest = undefined;
+        }
         void terminal.then(result => finish(id, notice(result)), () => finish(id, failed));
         if (!job.detached && find(id)?.worker) {
           job.detached = true;
           pump(lane(row));
         }
+      },
+      progress(progress) {
+        if (!ports.cards || job.finishing || closed || live.get(id) !== job) return;
+        if (job.preview) job.preview.update(progress);
+        else if (!job.watched) job.latest = progress;
       },
       reply(message) { finish(id, message); },
       reject(message) {
@@ -328,6 +433,7 @@ export function createGroupDispatch<T>(ports: Ports<T>) {
       closed = true;
       for (const job of live.values()) {
         clearTimeout(job.timer);
+        job.preview?.stop();
         job.cancel?.();
       }
       for (const timer of retries.values()) clearTimeout(timer);

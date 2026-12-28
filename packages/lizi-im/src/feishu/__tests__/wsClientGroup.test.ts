@@ -91,6 +91,8 @@ vi.doMock('../outbound.js', () => ({
   sendText: mocks.sendText,
   replyText: mocks.replyText,
   replyToRequest: vi.fn(async () => 'om_sent'),
+  replyCardToRequest: vi.fn(async () => 'om_card'),
+  patchRequestCard: vi.fn(async () => true),
   openThread: mocks.openThread,
   resolveReplyMessage: mocks.resolveReplyMessage,
   pushReplyAnchor: mocks.pushReplyAnchor,
@@ -208,6 +210,58 @@ afterAll(() => {
 });
 
 describe('feishu group inbound gate', () => {
+  it.each([true, false])('routes a repeated guest mention to its original topic with resultOnly=%s', async resultOnly => {
+    const transport = await import('../outbound.js');
+    const records = new Map<string, string>();
+    const scope = createFeishuScope({ host: { secrets: {
+      readResult: (key: string) => records.has(key) ? { kind: 'value', value: records.get(key) } : { kind: 'missing' },
+      write: (key: string, value: string) => !!records.set(key, value),
+    } } as never, guests: true });
+    await runInScope(scope, async () => {
+      const stop = wsClient.enableGroupDispatch(() => 'bot', () => 'member', () => resultOnly);
+      try {
+        await connect();
+        let finish!: (value: { kind: 'done'; text: string }) => void;
+        const terminal = new Promise<{ kind: 'done'; text: string }>(resolve => { finish = resolve; });
+        const run = vi.fn((event: IMMessageEvent) => {
+          const request = event.feishuRequest!;
+          request.handle(() => {
+            request.start('worker', true);
+            request.watch(terminal);
+            request.progress({ phase: 'tool', steps: 1, text: '先检查一下。' });
+          });
+        });
+        feishuEvents.on('message', run);
+        const receive = mocks.eventHandlers['im.message.receive_v1']!;
+        const msg = groupMessage({ messageId: 'om_work', sender: STRANGER, threadId: 'omt_origin' });
+        await receive(msg);
+        await receive(msg);
+        await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+        if (!resultOnly) await vi.waitFor(() => expect(transport.replyCardToRequest).toHaveBeenCalledOnce());
+        finish({ kind: 'done', text: '**已完成**' });
+        await vi.waitFor(() => expect([...records.keys()].some(k => k.includes('_done_'))).toBe(true));
+        const origin = expect.objectContaining({ app: credentials.appId, sender: STRANGER,
+          chat: 'oc_chat1', message: 'om_work', thread: 'omt_origin' });
+        expect(transport.replyToRequest).toHaveBeenCalledTimes(resultOnly ? 0 : 1);
+        expect(transport.replyCardToRequest).toHaveBeenCalledExactlyOnceWith(
+          origin, expect.objectContaining({ schema: '2.0' }), expect.any(String), expect.any(Function),
+        );
+        if (resultOnly) expect(transport.patchRequestCard).not.toHaveBeenCalled();
+        else expect(transport.patchRequestCard).toHaveBeenCalledExactlyOnceWith(
+          origin, 'om_card', expect.objectContaining({ schema: '2.0' }), expect.any(Function),
+        );
+        expect(JSON.stringify(vi.mocked(resultOnly ? transport.replyCardToRequest : transport.patchRequestCard).mock.calls))
+          .toContain('已完成');
+        expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
+        expect(mocks.openThread).not.toHaveBeenCalled();
+      } finally {
+        stop();
+        feishuEvents.removeAllListeners('message');
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+      }
+    });
+  });
+
   it('persists two equal mentions in arrival order before an asynchronous quote lookup and ignores redelivery', async () => {
     const records = new Map<string, string>();
     const scope = createFeishuScope({ host: { secrets: {

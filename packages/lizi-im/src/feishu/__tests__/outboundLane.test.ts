@@ -131,6 +131,53 @@ describe('feishu outbound lane routing', () => {
     rebindFresh();
   });
 
+  it('binds group card create and patch to one real response id without consuming the next anchor', async () => {
+    const source = { app: creds.appId, service: creds.service, message: 'om_slow', thread: 'omt_t',
+      sender: 'ou_member', chat: 'oc_team' };
+    const check = vi.fn();
+    const card = { schema: '2.0', body: { elements: [{ tag: 'markdown', content: '**done**' }] } };
+    const lane = 'g/oc_team/omt_t';
+    outbound.pushReplyAnchor(lane, 'om_other');
+    larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_replied', thread_id: source.thread, chat_id: source.chat } });
+    const id = await outbound.replyCardToRequest(source, card, 'group-uuid', check);
+    expect(id).toBe('om_replied');
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({ path: { message_id: 'om_slow' },
+      data: { content: JSON.stringify(card), msg_type: 'interactive', uuid: 'group-uuid', reply_in_thread: true } });
+    expect(await outbound.patchRequestCard(source, id!, card, check)).toBe(true);
+    expect(larkMocks.patch).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: id }, data: { content: JSON.stringify(card) },
+    });
+    expect(check).toHaveBeenCalledTimes(4);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    await outbound.sendText(lane, 'next');
+    expect(larkMocks.reply.mock.calls.at(-1)![0].path).toEqual({ message_id: 'om_other' });
+    rebindFresh(otherCreds);
+    await expect(outbound.patchRequestCard(source, id!, card, check)).rejects.toThrow('IM_REQUEST_ACCOUNT_CHANGED');
+    expect(larkMocks.patch).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes rejected cards from uncertain or mismatched deliveries', async () => {
+    const source = { app: creds.appId, service: creds.service, message: 'om_slow', thread: '',
+      sender: 'ou_member', chat: 'oc_team' };
+    const send = () => outbound.replyCardToRequest(source, {}, 'group-uuid', vi.fn());
+    larkMocks.reply.mockResolvedValueOnce({ code: 230099, data: { message_id: '' } });
+    await expect(send()).resolves.toBeNull();
+    expect(larkMocks.reply.mock.calls[0]![0].data).not.toHaveProperty('reply_in_thread');
+    larkMocks.reply.mockRejectedValueOnce({ response: { status: 400, data: { code: 230099 } } });
+    await expect(send()).resolves.toBeNull();
+    larkMocks.reply.mockRejectedValueOnce({ response: { status: 429, data: { code: 99991400 } } });
+    await expect(send()).rejects.toBeDefined();
+    larkMocks.reply.mockRejectedValueOnce(new Error('lost transport'));
+    await expect(send()).rejects.toThrow('lost transport');
+    larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_wrong', chat_id: 'oc_other' } });
+    await expect(send()).rejects.toThrow('IM_REQUEST_REPLY_FAILED');
+    await expect(outbound.replyCardToRequest({ ...source, thread: 'omt_mismatch' }, {}, 'topic', vi.fn()))
+      .rejects.toThrow('IM_REQUEST_REPLY_FAILED');
+    larkMocks.patch.mockResolvedValueOnce({ code: 230099 });
+    await expect(outbound.patchRequestCard(source, 'om_replied', {}, vi.fn())).resolves.toBe(false);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
   it('addresses a request by its immutable message, thread and UUID and never falls back to the current anchor', async () => {
     const source = { app: creds.appId, service: creds.service, message: 'om_first', thread: 'omt_r1',
       sender: 'ou_member', chat: 'oc_team' };

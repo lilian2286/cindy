@@ -15,12 +15,8 @@ import {
 import { decodeLaneUserId } from './codec.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import { buildSummaryReplyCardV2, extractFeishuReplySummary } from './replySummary.js';
-import {
-  FEISHU_MARKDOWN_MAX_TABLES,
-  countMarkdownTables,
-  cutMarkdownPrefix,
-  splitMarkdownForCards,
-} from './cardSplit.js';
+import { splitMarkdownForCards } from './cardSplit.js';
+import { cardRequestBytes, fitsOneCard, fitIntermediateCard, FEISHU_CARD_REQUEST_MAX_BYTES } from './cardLayout.js';
 import { resolveFeishuMediaUrl } from './mediaCache.js';
 import { bindScope, getHost, getLog, getScope } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
@@ -42,50 +38,11 @@ import {
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
 const PATCH_THROTTLE_MS = 1500;
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
-
-function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
-}
-
 const EXTRA_IMAGES_PER_CARD = 50;
-
-function fitsOneCard(card: unknown, markdown: string): boolean {
-  return (
-    cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES &&
-    countMarkdownTables(markdown) <= FEISHU_MARKDOWN_MAX_TABLES
-  );
-}
+export { FEISHU_CARD_REQUEST_MAX_BYTES } from './cardLayout.js';
 
 function planSnapshotKey(plan: StreamingPlanSnapshot | null): string {
   return plan && plan.items.length > 0 ? JSON.stringify(plan) : '';
-}
-
-function fitIntermediateCard(
-  text: string,
-  footerNote?: string,
-  plan?: StreamingPlanSnapshot | null,
-): unknown {
-  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
-  const activePlan = plan && plan.items.length > 0 ? plan : null;
-  const cardOf = (markdown: string, snapshot?: StreamingPlanSnapshot | null): unknown =>
-    buildMarkdownCardV2(markdown, effectiveFooter, snapshot);
-  const full = cardOf(text, activePlan);
-  if (fitsOneCard(full, text)) return full;
-  const suffix = transportMessages.streaming.replyContinues;
-  const cut = cutMarkdownPrefix(text, (chunk) =>
-    fitsOneCard(cardOf(`${chunk}${suffix}`, activePlan), chunk),
-  );
-  if (cut) return cardOf(`${cut.chunk}${suffix}`, activePlan);
-  if (activePlan) {
-    const planOnly = cardOf(suffix.trim(), activePlan);
-    if (fitsOneCard(planOnly, suffix.trim())) return planOnly;
-    const cutWithoutPlan = cutMarkdownPrefix(text, (chunk) =>
-      fitsOneCard(cardOf(`${chunk}${suffix}`), chunk),
-    );
-    return cardOf(cutWithoutPlan ? `${cutWithoutPlan.chunk}${suffix}` : suffix.trim());
-  }
-  return cardOf(suffix.trim());
 }
 
 interface FinalPart {
