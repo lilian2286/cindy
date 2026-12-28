@@ -45,6 +45,8 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 
 飞书群按实际发言人和当前绑定重新检查准入。列入该飞书连接全局 `adminMemberIds` 的指定管理员在该连接的所有飞书群内自动获得 `same-as-owner` 本机与项目操作权限，无需逐群重复配置，但仍保留在对外接待区，不可修改 Cindy 策略、增删管理员、跨会话派发或免确认写私有记忆；其他成员仍遵循各群默认 `guestPermission`。纯聊天禁用工具。只读项目使用本机只读引擎，工具请求还要核对本轮输入、项目路径和显式项目记忆范围。切换权限、身份层级或项目后重建运行时。
 
+飞书伙伴群可按连接和群单独设置 `guestWiki`，默认关闭。它包含 `appId`、`companionId`、`chatId` 和 `spaces`（知识空间 ID 字符串列表，或显式选择 `all`）。只有获准提问的只读成员可使用。宿主核对本轮身份和绑定后，通过固定的只读接口获取知识库参考资料，答复群成员时可能公开机器人有权访问的内容。模型仍受原有工具限制。变更或移除授权时丢弃在途结果，切换运行时。拒绝读取外部空间、快捷方式和不属于知识库的文档。
+
 桌面插件群仅在本机绑定中明确设置 `allowGroupPluginTools: true`、`groupPolicy.guestPermission: read-only-project` 和有效项目目录 `groupPolicy.projectDir` 时开放只读工具。插件消息和旧回执不能授予权限。绑定代次、会话路由、只读引擎或项目不匹配时禁用工具。
 
 Node Host 的插件群始终只允许聊天。队列强制禁用工具，执行器拒绝缺少禁用标记的输入。跨端能力 `companionImGroupPluginTools` 在 Host 具备同等项目隔离前保持关闭。

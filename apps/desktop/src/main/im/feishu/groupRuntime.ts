@@ -25,7 +25,7 @@ function runtimeKey(group: FeishuGroupRuntime) {
   const tier = group.turn.subject.zone === 'external' ? group.turn.subject.policy.tier : 'self';
   return JSON.stringify([group.companionId, group.scope.botId, group.scope.chatId,
     group.turn.sessionOptions, group.turn.effectivePermissionMode, tier,
-    group.policy.guestPermission, group.turn.allowGuestMemory, group.policy.systemPrompt]);
+    group.policy.guestPermission, group.turn.allowGuestMemory, group.policy.systemPrompt, group.policy.guestWiki]);
 }
 
 export function readChannelGroupPolicy(botId: string, sessionId: string, routeKey: string) {

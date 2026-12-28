@@ -1070,6 +1070,49 @@ describe('turnRunner: connection handed to a companion bot', () => {
     h.emit({ type: 'done', data: null } as AgentEvent);
   });
 
+  it('passes only read-only Wiki references to a verified group member while leaving all agent tools disabled', async () => {
+    const create = vi.mocked(getMaker().createSession);
+    const original = create.getMockImplementation()!;
+    create.mockImplementationOnce(async options => {
+      const session = await original(options);
+      noteFeishuGroupRuntimeStarted(session.id);
+      return session;
+    });
+    const appId = 'cli_demo';
+    companion.readBinding.mockImplementation((id: string) => id === appId ? binding : null);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+    });
+    const userId = 'g/oc_team';
+    const callApi = vi.fn(async () => ({ data: { items: [
+      { space_id: '123', name: 'Group Wiki' }, { space_id: '456', name: 'Private Wiki' },
+    ] } }));
+    await runner.runAgentTurn({
+      botContextId: appId, userId, userMessageId: 'om_member', text: '列出知识库', attachments: [],
+      channelNoteSource: { chatKind: 'group', toolsHint: 'cindy_feishu_bot' },
+      agentText: 'Earlier context: https://team.feishu.cn/wiki/PrivatePage\n列出知识库',
+      channelToolScope: {
+        channel: 'feishu', chatKind: 'group', chatId: 'oc_team', threadId: '',
+        botId: appId, laneUserId: userId, requesterIsOwner: false, triggerMessageId: 'om_member',
+        companion: true, respondent: 'ou_member', assertCurrent: vi.fn(),
+        im: { callApi, getOwnerOpenId: () => 'ou_owner', getService: () => 'feishu', getBotAppId: () => appId } as never,
+        readGroupPolicy: () => ({
+          ...DEFAULT_FEISHU_GROUP_BOT_POLICY,
+          guestWiki: { chatId: 'oc_team', appId, companionId: 'bot-mimi', spaces: ['123'] },
+        }),
+      },
+    });
+    const h = harnesses.get('lane:im:feishu:cli_demo:g:oc_team')!;
+    expect(callApi.mock.calls).toEqual([[{ method: 'GET', path: '/open-apis/wiki/v2/spaces', params: { page_size: 50 } }]]);
+    expect(h.send).toHaveBeenCalledOnce();
+    const [message, options] = h.send.mock.calls[0]!;
+    expect(message.content).toContain('Group Wiki');
+    expect(message.content).not.toContain('Private Wiki');
+    expect(message.content).not.toContain('cindy_feishu_bot');
+    expect(options?.toolsDisabled).toBe(true);
+    h.emit({ type: 'done', data: null } as AgentEvent);
+  });
+
   it('limits the channel hint and reports a stalled guest turn without retrying the wiki request', async () => {
     const create = vi.mocked(getMaker().createSession);
     const original = create.getMockImplementation()!;

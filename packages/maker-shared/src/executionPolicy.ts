@@ -69,6 +69,7 @@ export interface ExternalCapabilities {
 export interface ExternalIngressPolicy {
   readonly projectDir?: string;
   readonly allowGuestMemory?: boolean;
+  readonly guestWiki?: FeishuGuestWiki;
   readonly surface: ExternalIngressSurface;
   readonly tier: ExternalCapabilityTier;
   readonly admission: ExternalAdmissionMode;
@@ -276,6 +277,7 @@ function sealExternalSubject(
   const frozenPolicy: ExternalIngressPolicy = Object.freeze({
     ...(policy.projectDir !== undefined ? { projectDir: policy.projectDir } : {}),
     ...(policy.allowGuestMemory !== undefined ? { allowGuestMemory: policy.allowGuestMemory } : {}),
+    ...(policy.guestWiki ? { guestWiki: policy.guestWiki } : {}),
     surface: policy.surface,
     tier: policy.tier,
     admission: policy.admission,
@@ -449,7 +451,29 @@ export type ImBotAdapterChannel =
 
 export type ExternalGroupGuestPermission = 'chat' | 'read-only-project' | 'auto' | 'same-as-owner';
 
+export interface FeishuGuestWiki {
+  readonly appId: string;
+  readonly companionId: string;
+  readonly chatId: string;
+  readonly spaces: 'all' | readonly string[];
+}
+
+export function normalizeFeishuGuestWiki(value: unknown): FeishuGuestWiki | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const { appId, companionId, chatId, spaces } = value as Record<string, unknown>;
+  if (typeof appId !== 'string' || !/^cli_[a-zA-Z0-9_-]{1,120}$/.test(appId)
+    || typeof companionId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(companionId)
+    || typeof chatId !== 'string' || !/^oc_[a-zA-Z0-9_-]{1,128}$/.test(chatId)) return;
+  if (spaces !== 'all' && (!Array.isArray(spaces) || !spaces.length || spaces.length > 50
+    || !spaces.every(id => typeof id === 'string' && /^[1-9][0-9]{0,23}$/.test(id)))) return;
+  return Object.freeze({
+    appId, companionId, chatId,
+    spaces: spaces === 'all' ? spaces : Object.freeze([...new Set<string>(spaces)]),
+  });
+}
+
 export interface ExternalGroupPolicySettings {
+  readonly guestWiki?: FeishuGuestWiki;
   readonly whoCanAsk?: 'all' | 'trusted';
   readonly trustedMemberIds?: readonly string[];
   readonly adminMemberIds?: readonly string[];
@@ -518,6 +542,8 @@ function externalGroupGuest(
   const full = permission === 'same-as-owner';
   const auto = permission === 'auto';
   const readOnly = permission === 'read-only-project';
+  const guestWiki = surface === 'external-im-group' && readOnly && typeof input.senderId === 'string'
+    && /^ou_[A-Za-z0-9_-]{1,125}$/.test(input.senderId) ? normalizeFeishuGuestWiki(settings?.guestWiki) : undefined;
   const project = settings?.projectMode === 'none' ? null
     : settings?.projectMode === 'project' ? settings.projectDir : input.projectDir ?? settings?.projectDir;
   const root = typeof project === 'string' ? project.trim() : '';
@@ -535,6 +561,7 @@ function externalGroupGuest(
     sourceKind: 'group',
     requesterAuthority: 'guest',
     allowGuestMemory: admitted && settings?.allowGuestMemory === true,
+    ...(guestWiki ? { guestWiki } : {}),
     ...(permission !== 'chat' && projectDir ? { projectDir } : {}),
     capabilities: {
       ...DENY_ALL_CAPABILITIES,

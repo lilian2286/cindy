@@ -28,6 +28,7 @@ import {
 } from '../feishu/permissionPolicy.js';
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../shared/botImConnection';
 import { createFeishuGroupRuntime, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
+import { feishuGuestWikiContext } from '../feishu/guestWiki.js';
 import { imChatSource } from './chatSources.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
@@ -413,6 +414,7 @@ interface QueuedSend {
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
   groupRuntime?: FeishuGroupRuntime;
+  wikiPrepared?: boolean;
   userMessage: UserMessage;
   rowId: string;
   text: string;
@@ -2495,6 +2497,18 @@ export function createTurnRunner(
 
       await beginChunkedReply(item.turn);
 
+      if (!item.wikiPrepared && !item.protectedContent && item.groupRuntime?.policy.guestWiki) {
+        const note = await feishuGuestWikiContext(
+          item.groupRuntime, item.text, item.turn.userMessageId ?? undefined,
+          () => sessionStates.get(rowId) === state && !state.disposalIntent && !item.turn.done && !item.turn.stopRequested,
+        );
+        if (note) {
+          item.userMessage = prependNoteToWireUserMessage(
+            item.userMessage as Parameters<typeof prependNoteToWireUserMessage>[0], note,
+          ) as UserMessage;
+        }
+        item.wikiPrepared = true;
+      }
 
       const pendingHandoff = item.prePersistedUserMessage?.clientId
         ? await agentHandoffPending.peek(rowId, item.prePersistedUserMessage.clientId)

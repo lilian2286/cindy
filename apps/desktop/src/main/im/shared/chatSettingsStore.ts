@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeFeishuGuestWiki } from '@cindy/maker-shared/execution-policy';
 
 import {
   DEFAULT_FEISHU_GROUP_BOT_POLICY,
@@ -55,6 +56,7 @@ export interface StoredImChatSettings {
   trustedMemberIds?: string[];
   adminMemberIds?: string[];
   guestPermission?: FeishuGroupGuestPermission;
+  guestWiki?: FeishuGroupBotPolicy['guestWiki'];
   allowGuestMemory?: boolean;
   groupActivation?: BotImGroupActivationMode;
   systemPrompt?: string | null;
@@ -85,6 +87,7 @@ export interface ImChatSettingsUpdate {
   trustedMemberIds?: string[] | null;
   adminMemberIds?: string[] | null;
   guestPermission?: FeishuGroupGuestPermission | null;
+  guestWiki?: FeishuGroupBotPolicy['guestWiki'] | null;
   allowGuestMemory?: boolean | null;
   groupActivation?: BotImGroupActivationMode | null;
   systemPrompt?: string | null;
@@ -120,6 +123,7 @@ function hasContent(entry: StoredImChatSettings): boolean {
     (entry.trustedMemberIds && entry.trustedMemberIds.length > 0) ||
     (entry.adminMemberIds && entry.adminMemberIds.length > 0) ||
     entry.guestPermission !== undefined ||
+    entry.guestWiki ||
     entry.allowGuestMemory !== undefined ||
     entry.groupActivation !== undefined ||
     entry.systemPrompt ||
@@ -145,6 +149,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     ? normalizeFeishuAdminMemberIds(r.adminMemberIds)
     : undefined;
   const systemPrompt = normalizeSystemPrompt(r.systemPrompt);
+  const guestWiki = normalizeFeishuGuestWiki(r.guestWiki);
   const entry: StoredImChatSettings = {
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, MAX_NAME_LENGTH) : null,
     projectDir: typeof r.projectDir === 'string' && path.isAbsolute(r.projectDir)
@@ -156,6 +161,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
     ...(adminMemberIds && adminMemberIds.length > 0 ? { adminMemberIds } : {}),
     ...(isFeishuGroupGuestPermission(r.guestPermission) ? { guestPermission: r.guestPermission } : {}),
+    ...(guestWiki ? { guestWiki } : {}),
     ...(typeof r.allowGuestMemory === 'boolean' ? { allowGuestMemory: r.allowGuestMemory } : {}),
     ...(r.groupActivation === 'always' || r.groupActivation === 'mention' ? { groupActivation: r.groupActivation } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
@@ -306,6 +312,7 @@ export function writeImChatSettings(
   const bot = doc.bots[botId];
   const groups = bot?.groups ?? {};
   const previous = groups[chatId] ?? null;
+  const guestWiki = update.guestWiki === undefined ? previous?.guestWiki : normalizeFeishuGuestWiki(update.guestWiki);
   if (!previous && Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
   const members = update.members === undefined ? previous?.members ?? null : update.members;
   const whoCanAsk = update.whoCanAsk === undefined
@@ -359,6 +366,7 @@ export function writeImChatSettings(
     ...(trustedMemberIds && trustedMemberIds.length > 0 ? { trustedMemberIds } : {}),
     ...(adminMemberIds && adminMemberIds.length > 0 ? { adminMemberIds } : {}),
     ...(guestPermission ? { guestPermission } : {}),
+    ...(guestWiki && channel === 'feishu' && botId.startsWith('conn-') && guestWiki.chatId === chatId ? { guestWiki } : {}),
     ...(allowGuestMemory !== undefined ? { allowGuestMemory } : {}),
     ...(groupActivation ? { groupActivation } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
@@ -445,6 +453,7 @@ function policyFromStored(
       trustedMemberIds: stored.trustedMemberIds,
       adminMemberIds: stored.adminMemberIds,
       guestPermission: stored.guestPermission,
+      guestWiki: stored.guestWiki,
       allowGuestMemory: stored.allowGuestMemory,
       groupActivation: stored.groupActivation,
       systemPrompt: stored.systemPrompt,
@@ -558,6 +567,7 @@ export function writeFeishuGroupBotPolicy(
     trustedMemberIds: merged.trustedMemberIds,
     ...(patch.adminMemberIds !== undefined ? { adminMemberIds: merged.adminMemberIds } : {}),
     guestPermission: merged.guestPermission,
+    ...(patch.guestWiki !== undefined ? { guestWiki: merged.guestWiki ?? null } : {}),
     allowGuestMemory: merged.allowGuestMemory,
     groupActivation: merged.groupActivation,
     systemPrompt: merged.systemPrompt ?? null,

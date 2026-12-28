@@ -102,6 +102,24 @@ describe('chatSettingsStore Feishu group policy & appMode persistence', () => {
     expect(readPersonalFeishuGroupBotPolicy(key, chat, tmpDir)).toMatchObject({ guestPermission: 'chat' });
   });
 
+  it('keeps Wiki access opt-in per connection and group, preserving unrelated settings and revoking explicitly', () => {
+    const key = feishuConnectionSettingsKey('test');
+    const chat = 'oc_team';
+    const guestWiki = { chatId: chat, appId: 'cli_bot', companionId: 'companion', spaces: ['123'] };
+    const read = () => readFeishuGroupBotPolicy(key, chat, {}, tmpDir);
+    expect(read().guestWiki).toBeUndefined();
+    writeFeishuGroupBotPolicy(key, chat, { guestWiki }, null, tmpDir);
+    writeFeishuGroupBotPolicy(key, chat, { groupActivation: 'always' }, null, tmpDir);
+    expect(read()).toMatchObject({ guestWiki, groupActivation: 'always', allowGuestMemory: false });
+    expect(readFeishuGroupBotPolicy(key, 'oc_other', {}, tmpDir).guestWiki).toBeUndefined();
+    expect(readFeishuGroupBotPolicy('conn-other', chat, {}, tmpDir).guestWiki).toBeUndefined();
+    writeFeishuGroupBotPolicy(key, chat, { guestWiki: undefined }, null, tmpDir);
+    expect(read().guestWiki).toEqual(guestWiki);
+    writeImChatSettings('feishu', key, chat, { guestWiki: null }, null, tmpDir);
+    expect(read().guestWiki).toBeUndefined();
+    expect(read().groupActivation).toBe('always');
+  });
+
   it('persists and reads back per-group Feishu policies and appMode without breaking legacy JSON', () => {
     const key = feishuConnectionSettingsKey('conn01');
     writeFeishuAppMode(key, 'enterprise-self-built', tmpDir);

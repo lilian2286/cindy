@@ -23,6 +23,7 @@ import {
   evaluateTurnExecutionPolicy,
   isExternalGroupAdminMember,
   isSealedExecutionSubject,
+  normalizeFeishuGuestWiki,
   resolveExternalGroupAccess,
   resolveHostExecutionSubject,
   type ExecutionCapability,
@@ -32,6 +33,35 @@ import {
 } from '../executionPolicy.js';
 
 describe('external group governance', () => {
+  it('seals the explicit Feishu reference scope without granting tools, memory or writes', () => {
+    const spaces = ['123'];
+    const guestWiki = { appId: 'cli_bot', companionId: 'companion', chatId: 'oc_team', spaces };
+    const settings = { guestPermission: 'read-only-project' as const, guestWiki };
+    const input = { senderId: 'ou_member', settings };
+    const group = adaptExternalImGroupToExecutionSubject(input);
+    spaces.push('456');
+    if (group.zone !== 'external') throw new Error('Expected an external participant');
+    expect(group.policy.guestWiki?.spaces).toEqual(['123']);
+    expect(Object.isFrozen(group.policy.guestWiki)).toBe(true);
+    expect(Object.isFrozen(group.policy.guestWiki?.spaces)).toBe(true);
+    expect(evaluateGroupExecutionPolicy(group)).toMatchObject({ admitted: true, toolsDisabled: true, allowGuestMemory: false });
+    expect(evaluateCapabilityPolicy(group, 'workspaceWrite').verdict).toBe('deny');
+    expect(evaluateCapabilityPolicy(group, 'plugins').verdict).toBe('deny');
+    for (const other of [
+      adaptExternalImGroupToExecutionSubject({ settings }),
+      adaptExternalImGroupToExecutionSubject({ ...input, membersPaused: true }),
+      adaptExternalImGroupToExecutionSubject({ ...input, settings: { ...settings, whoCanAsk: 'trusted' } }),
+      adaptExternalImGroupToExecutionSubject({ ...input, settings: { ...settings, guestPermission: 'chat' } }),
+      adaptExternalImGroupToExecutionSubject({ ...input, settings: { ...settings, adminMemberIds: ['ou_member'] } }),
+      adaptPluginImGroupToExecutionSubject({ ...input, allowGroupPluginTools: true }),
+    ]) {
+      expect(other).not.toHaveProperty('policy.guestWiki');
+    }
+    for (const bad of [true, '*', [], ['123', 'all'], ['123/../123'], [123], Array(51).fill('1')]) {
+      expect(normalizeFeishuGuestWiki({ ...guestWiki, spaces: bad })).toBeUndefined();
+    }
+  });
+
   it.each(['external-im-group', 'plugin-im-group'] as const)('enforces the same tiers for %s', (surface) => {
     for (const [guestPermission, tier, mode, write] of [
       ['chat', 'chat-only', 'ask', 'deny'],
