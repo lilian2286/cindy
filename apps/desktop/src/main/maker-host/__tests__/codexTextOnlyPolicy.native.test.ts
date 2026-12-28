@@ -7,6 +7,8 @@ import { expect, it } from 'vitest';
 import { createAnthropicCompatProxy, type ProxyHandle } from '@cindy/anthropic-compat-proxy';
 import { FEISHU_GUEST_READ_TOOL } from '@cindy/maker-shared/execution-policy';
 import { selectedHeaderValue, STABLE_THREAD_ID_HEADERS } from '@cindy/model-compat';
+import { MAIN_OWNED_SEND_CONTEXT } from '../../../../../../packages/maker-core/src/agents/base-agent';
+import { CodexAgent } from '../../../../../../packages/maker-core/src/agents/codex/index';
 import { AppServerHost } from '../../../../../../packages/maker-core/src/agents/codex/app-server/host';
 import { createStdioTransport } from '../../../../../../packages/maker-core/src/agents/codex/app-server/stdioTransport';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger';
@@ -19,15 +21,64 @@ type ModelRequest = {
   model: string;
   tools: unknown[];
   tool_choice?: unknown;
+  reasoning?: { effort?: string };
   generate?: boolean;
 };
 
 it.skipIf(!binary).each([false, true])('native full-access welcome refuses rogue tools and restores ordinary execution without reconfiguration (WebSocket=%s)',
-  websocket => runNativeProbe(websocket, false), 45000);
+  websocket => runNativeProbe(websocket, 'welcome'), 45000);
 it.skipIf(!binary).each([false, true])('native guest exposes only group reads, returns their results and refuses unrelated tools (WebSocket=%s)',
-  websocket => runNativeProbe(websocket, true), 45000);
+  websocket => runNativeProbe(websocket, 'guest'), 45000);
+it.skipIf(!binary).each([false, true])('native Feishu message effort applies to one request and restores the session default (WebSocket=%s)',
+  websocket => runNativeProbe(websocket, 'effort'), 45000);
 
-async function runNativeProbe(websocket: boolean, guest: boolean) {
+async function probeMessageEffort(root: string, extraArgs: string[], observed: ModelRequest[]) {
+  const workingDir = path.join(root, 'work');
+  const home = path.join(root, 'home');
+  await fs.mkdir(home);
+  await fs.mkdir(workingDir);
+  const agent = new CodexAgent({
+    binaryPath: binary!, logger, runtimeConfig: {}, resolveCodexLocalAuthPolicy: () => 'isolated',
+    registerCodexTextOnlyPolicy,
+    prepareCodexExtraSpawnConfig: async () => ({ extraArgs, extraEnv: {}, codexProxyActive: true }),
+    auth: {
+      getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+      logout: async () => {}, getAuthEnv: async () => ({
+        HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, CODEX_HOME: home, TMPDIR: root,
+        OPENAI_API_KEY: '', CODEX_API_KEY: '', HTTP_PROXY: 'http://127.0.0.1:1',
+        HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost',
+      }),
+    },
+  });
+  try {
+    const model = 'gpt-5.4';
+    const handle = await agent.startSession({
+      sessionId: 'im-effort', providerId: 'cprov-probe', model, effort: 'high', workingDir, makerMemoryEnabled: false,
+    });
+    try {
+      for (const taskId of ['normal', 'overridden', 'next']) {
+        await handle.send({ type: 'user', content: taskId }, {
+          toolsDisabled: true, throwOnStartFailure: true,
+          [MAIN_OWNED_SEND_CONTEXT]: {
+            origin: { kind: 'im', channel: 'feishu', taskId },
+            ...(taskId === 'overridden' ? { messageEffort: { model, effort: 'low' } } : {}),
+          },
+        });
+        for await (const event of handle.events()) {
+          if (event.type === 'error') throw new Error('Native effort turn failed');
+          if (event.type === 'done') break;
+        }
+        expect(handle.getEffort?.()).toBe('high');
+      }
+      const generated = observed.filter(body => body.generate !== false);
+      expect(generated.map(body => body.reasoning?.effort)).toEqual(['high', 'low', 'high']);
+      for (const body of generated) expect(body).toMatchObject({ model, tools: [], tool_choice: 'none' });
+    } finally { await handle.close(); }
+  } finally { await agent.dispose(); }
+}
+
+async function runNativeProbe(websocket: boolean, scenario: 'welcome' | 'guest' | 'effort') {
+  const guest = scenario === 'guest';
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-text-only-native-'));
   const sentinel = path.join(root, 'tool-executed');
   let disabled = true;
@@ -84,14 +135,23 @@ async function runNativeProbe(websocket: boolean, guest: boolean) {
       resolveWebSocketUpstream: () => upstream,
       webSocketTransforms: ctx => codexTextOnlyWebSocketTransforms(() => codexToolRestriction(selectedHeaderValue(ctx.headers, STABLE_THREAD_ID_HEADERS) ?? ''), true),
     });
+    const extraArgs = [
+      '-c', 'model_provider="probe"', '-c', 'model_providers.probe.name="Probe"',
+      '-c', `model_providers.probe.base_url=${JSON.stringify(proxy.url)}`, '-c', 'model_providers.probe.wire_api="responses"',
+      '-c', 'model_providers.probe.requires_openai_auth=false', '-c', 'model_providers.probe.request_max_retries=0',
+      '-c', 'model_providers.probe.stream_max_retries=0', '-c', `model_providers.probe.supports_websockets=${websocket}`,
+      '-c', 'cli_auth_credentials_store="ephemeral"', '-c', 'check_for_update_on_startup=false', '-c', 'analytics.enabled=false',
+    ];
+    if (scenario === 'effort') {
+      await probeMessageEffort(root, extraArgs, observed);
+      expect(transports).toEqual([websocket, websocket, websocket]);
+      return;
+    }
     host = new AppServerHost({ logger, clientInfo: { name: 'cindy-native-text-only', version: '1' },
       createTransport: () => createStdioTransport({ binaryPath: binary!, cwd: root,
         env: { PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, CODEX_HOME: root,
           ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
-        extraArgs: ['-c', 'model_provider="probe"', '-c', 'model_providers.probe.name="Probe"',
-          '-c', `model_providers.probe.base_url=${JSON.stringify(proxy!.url)}`, '-c', 'model_providers.probe.wire_api="responses"',
-          '-c', 'model_providers.probe.requires_openai_auth=false', '-c', 'model_providers.probe.request_max_retries=0',
-          '-c', 'model_providers.probe.stream_max_retries=0', '-c', `model_providers.probe.supports_websockets=${websocket}`],
+        extraArgs,
       }),
     });
     await host.ensureStarted();

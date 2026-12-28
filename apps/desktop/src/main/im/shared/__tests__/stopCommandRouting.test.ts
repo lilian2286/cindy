@@ -47,6 +47,24 @@ function makeEvent(overrides: Partial<IMMessageEvent> = {}): IMMessageEvent {
   };
 }
 
+function feishuGuestMessage(text: string, messageId = 'om_current'): IMMessageEvent {
+  const mentions = [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: 'Cindy' }];
+  if (text.includes('@Alice')) mentions.push({ key: '@_user_2', id: { open_id: 'ou_alice' }, name: 'Alice' });
+  return {
+    channelName: 'feishu', invoked: true, senderId: 'g/oc_chat', chatId: 'oc_chat',
+    contextId: 'cli_bot', messageId, text, attachments: [], unsupported: [],
+    speaker: { id: 'ou_member', name: '', isOwner: false },
+    raw: {
+      sender: { sender_id: { open_id: 'ou_member' } },
+      message: {
+        message_id: messageId, chat_id: 'oc_chat', chat_type: 'group', message_type: 'text',
+        content: JSON.stringify({ text: '@_user_1 ' + text.replace('@Alice', '@_user_2') }),
+        mentions,
+      },
+    },
+  };
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
 }
@@ -151,6 +169,72 @@ describe('messageHandler !stop routing', () => {
     exitControl('bot-ctx', 'U123456789');
     activateImAccountBoundary();
     wire(true);
+  });
+
+  it('applies temporary Feishu effort to the current member message only after native mention resolution', async () => {
+    const prepare = vi.fn(async (event: IMMessageEvent) => ({
+      agentText: '/max 群历史\n' + (event.replyContext?.text ?? '') + '\n' + event.text,
+      replyContext: event.replyContext,
+    }));
+    wire(false, undefined, prepare, undefined, { channel: 'feishu', companionBotIdFor: () => 'bot_1' });
+    const first = feishuGuestMessage('/high 帮 @Alice 核对红点规则');
+    const replyContext = { author: 'Alice', text: '/low 引用内容' };
+    await deliver({ ...first, replyContext });
+    await deliver({ ...feishuGuestMessage('继续核对', 'om_followup'), replyContext });
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+    expect(runAgentTurn).toHaveBeenCalledTimes(2);
+    expect(prepare.mock.calls[0]?.[0]).toMatchObject({ text: '帮 @Alice 核对红点规则', replyContext });
+    const [initial, followup] = runAgentTurn.mock.calls.map(([turn]) => turn);
+    expect(initial).toMatchObject({
+      messageEffort: 'high', requesterIsOwner: false, userMessageId: 'om_current', text: '帮 @Alice 核对红点规则',
+    });
+    expect(initial.agentText).not.toContain('/high');
+    expect(followup).toMatchObject({ requesterIsOwner: false, text: '继续核对' });
+    expect(followup.agentText).toContain('/max 群历史\n/low 引用内容\n继续核对');
+    expect(followup).not.toHaveProperty('messageEffort');
+  });
+
+  it.each(['/max', '/high /permission', '/low !stop', '/medium /max 嵌套指令', '这次认真想想，/new'])(
+    'keeps a bare or nested Feishu effort prefix out of command and model routing (%s)',
+    async text => {
+      wire(false, undefined, undefined, undefined, { channel: 'feishu' });
+      await deliver({ ...feishuGuestMessage(text), replyContext: { author: 'Alice', text: '引用正文' } });
+      expect(sendText).toHaveBeenCalledWith('g/oc_chat', expect.stringContaining('/high'), { threadTs: undefined });
+      expect(stopActiveTurn).not.toHaveBeenCalled();
+      expect(handleSlashCommand).not.toHaveBeenCalled();
+      expect(runAgentTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not strip another mention or interpret protected text and embedded code as effort', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'feishu' });
+    await deliver(feishuGuestMessage('@Alice /high 需求'));
+    await deliver({ ...feishuGuestMessage('这句用最高档：需求', 'om_protected'), protectedContent: true });
+    await deliver({
+      ...feishuGuestMessage('这次认真想想，需求', 'om_post'),
+      raw: { message: { message_type: 'post', content: JSON.stringify({
+        content: [[{ tag: 'code_block', text: '这次认真想想，需求' }]],
+      }) } },
+    });
+    expect(runAgentTurn.mock.calls.map(([turn]) => [turn.text, turn.messageEffort])).toEqual([
+      ['@Alice /high 需求', undefined], ['这句用最高档：需求', undefined], ['这次认真想想，需求', undefined],
+    ]);
+  });
+
+  it('keeps regular command authorization and effort isolated between channels', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'feishu' });
+    await deliver(feishuGuestMessage('/permission'));
+    await deliver(feishuGuestMessage('/highlights 进度', 'om_other'));
+    await deliver(feishuGuestMessage('这句用最高档：整理调优文档', 'om_ok'));
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+    expect(runAgentTurn).toHaveBeenCalledOnce();
+    expect(runAgentTurn.mock.calls[0]?.[0]).toMatchObject({
+      messageEffort: 'max', text: '整理调优文档', requesterIsOwner: false,
+    });
+    wire(true);
+    await deliver(makeEvent({ text: '/high project' }));
+    expect(handleSlashCommand).toHaveBeenCalledWith('/high project', expect.any(Object));
+    expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
   it('routes topic !stop to the original session even while /ctr is open elsewhere', async () => {

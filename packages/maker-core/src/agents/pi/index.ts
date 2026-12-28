@@ -812,6 +812,14 @@ function effortToPiThinkingLevel(effort: Effort): Exclude<Effort, 'ultra' | 'per
   return effort === 'ultra' || effort === 'persistent' ? 'max' : effort;
 }
 
+function messageEffortPayload(request?: Record<string, unknown>): string {
+  const nested = (value: unknown, key: string) => value && typeof value === 'object'
+    ? (value as Record<string, unknown>)[key] : undefined;
+  return JSON.stringify([request?.model, request?.provider, request?.reasoning_effort, request?.reasoning,
+    request?.thinking, nested(request?.output_config, 'effort'), nested(request?.config, 'thinkingConfig'),
+    nested(request?.generationConfig, 'thinkingConfig')]);
+}
+
 const PI_THINKING_LEVEL_MAP_KEYS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 function gatewayThinkingLevelMap(
@@ -3270,6 +3278,7 @@ export class PiAgent extends BaseAgent {
     };
     let activeToolsDisabled = false;
     let activeModelRequestControl: ModelRequestControl | undefined;
+    let activeMessageEffort: { provider: string; model: string; effort: Effort } | undefined;
     let textOnlyPolicyReady = false;
     let providerRequestSequence = 0;
     let providerRequestObservedAt: number | undefined;
@@ -4113,6 +4122,7 @@ export class PiAgent extends BaseAgent {
     ): void => {
       activeTurnPermissionPolicy = null;
       activeTurnPermissionPolicyOwner = null;
+      activeMessageEffort = undefined;
       if (opts?.surfaceLost) autoReviewDecisionCache.clear();
       if (opts?.dismissPending) {
         dismissAllPendingPrompts(reason, 'deny', { surfaceLost: opts.surfaceLost === true });
@@ -5775,21 +5785,49 @@ export class PiAgent extends BaseAgent {
               controlModelRequest: async input => {
                 const control = activeModelRequestControl;
                 if (!control || closed || accountBoundaryTeardown) throw new Error('Model request control is unavailable');
+                const selection = activeMessageEffort;
                 const requestIdentity = input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
-                const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
-                const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
-                const result = await control({ phase: input.phase,
-                  ...(requestIdentity ? { requestIdentity } : {}),
-                  providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
-                  model: sourceModel?.id ?? input.model,
-                  ...(input.request ? { request: input.request } : {}),
-                  ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
-                  ...(input.failure ? { failure: input.failure } : {}),
-                });
-                if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
-                if (result.skip) {
+                const cancelRequest = () => {
                   if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
                   markPiHostAbortRequested(ctx);
+                  return { skip: true };
+                };
+                if (selection && (input.provider !== selection.provider || input.model !== selection.model)) {
+                  if (input.phase === 'payload') return cancelRequest();
+                  throw new Error('Pi message effort route changed');
+                }
+                const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
+                const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
+                const providerId = input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider);
+                const model = sourceModel?.id ?? input.model;
+                const payload = selection && messageEffortPayload(input.request);
+                let result: Awaited<ReturnType<ModelRequestControl>>;
+                try {
+                  result = await control({ phase: input.phase,
+                    ...(requestIdentity ? { requestIdentity } : {}),
+                    providerId, model,
+                    ...(input.request ? { request: input.request } : {}),
+                    ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
+                    ...(input.failure ? { failure: input.failure } : {}),
+                  });
+                } catch (error) {
+                  if (selection && selection === activeMessageEffort && input.phase === 'payload') return cancelRequest();
+                  throw error;
+                }
+                if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
+                const conflict = selection && (selection !== activeMessageEffort || selection.provider !== mutablePiProviderId
+                  || selection.model !== mutableWireModel || !activeEffortSnapshot?.includes(selection.effort)
+                  || (result.route && (result.route.model !== model || result.route.providerId !== providerId
+                    || (result.route.effort !== undefined && result.route.effort !== selection.effort)))
+                  || (result.request && messageEffortPayload(result.request) !== payload)
+                  || (input.phase === 'select' && result.degraded));
+                if (result.skip || (conflict && input.phase === 'payload')) return cancelRequest();
+                if (conflict) throw new Error('Pi message effort route changed');
+                if (selection && input.phase === 'select') {
+                  return { ...result, route: {
+                    provider: selection.provider, model: selection.model, thinkingLevel: effortToPiThinkingLevel(selection.effort),
+                    ...(result.route?.fastMode !== undefined ? { fastMode: result.route.fastMode === true } : {}),
+                  } };
                 }
                 if (!result.route) return result;
                 const route = result.route;
@@ -7871,6 +7909,13 @@ export class PiAgent extends BaseAgent {
       },
 
       validateSendOptions(sendOpts: SendOptions) {
+        const context = sendOpts[MAIN_OWNED_SEND_CONTEXT];
+        if (context?.messageEffort !== undefined && (context.origin.kind !== 'im' || context.origin.channel !== 'feishu'
+          || !context.origin.taskId || remote || hosted || opts[LOCAL_AGENT_CLIENT] || reviewMode || !textOnlyPolicyReady
+          || ctx.isStreaming || ctx.pendingHostTurnStartToken !== null
+          || context.messageEffort.model !== mutableModel || !activeEffortSnapshot?.includes(context.messageEffort.effort))) {
+          throw new TurnDispatchRejectedError('IM_MESSAGE_EFFORT_UNAVAILABLE');
+        }
         if (sendOpts[MODEL_REQUEST_CONTROL] && (remote || hosted)) {
           throw new Error('Per-request model control is supported only by local Pi.');
         }
@@ -7921,9 +7966,12 @@ export class PiAgent extends BaseAgent {
         const previousTurnPermissionPolicy = activeTurnPermissionPolicy;
         const previousTurnPermissionPolicyOwner = activeTurnPermissionPolicyOwner;
         const previousModelRequestControl = activeModelRequestControl;
+        const previousMessageEffort = activeMessageEffort;
+        const selection = sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.messageEffort;
         activeTurnPermissionPolicy = sendOpts?.turnPermissionPolicy ?? null;
         activeTurnPermissionPolicyOwner = Symbol('pi-turn-permission-policy');
-        activeModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
+        activeMessageEffort = selection && { provider: mutablePiProviderId, model: mutableWireModel, effort: selection.effort };
+        activeModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL] ?? (selection && (async () => ({})));
         let providerAccepted = false;
         let promptRequestStarted = false;
         let reviewIntentUpdated = false;
@@ -8280,6 +8328,7 @@ export class PiAgent extends BaseAgent {
             activeTurnPermissionPolicy = previousTurnPermissionPolicy;
             activeTurnPermissionPolicyOwner = previousTurnPermissionPolicyOwner;
             activeModelRequestControl = previousModelRequestControl;
+            activeMessageEffort = previousMessageEffort;
             if (reviewIntentUpdated) {
               currentAutoReviewIntent = '';
               currentAutoReviewAuthority = null;
@@ -8303,6 +8352,9 @@ export class PiAgent extends BaseAgent {
       },
 
       async steer(message: UserMessage, sendOpts?: SendOptions): Promise<void> {
+        if (sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.messageEffort) {
+          throw new TurnDispatchRejectedError('IM_MESSAGE_EFFORT_UNAVAILABLE');
+        }
         const answerLifecycle = piAgentLifecycleSequence;
         const rpcUnavailable = () => closed || piProcessExited || rpcDisconnected || proc.isClosed;
         const rejectIfUnavailable = (): void => {

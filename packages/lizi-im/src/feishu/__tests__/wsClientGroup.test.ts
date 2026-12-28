@@ -583,6 +583,26 @@ describe('feishu group inbound gate', () => {
     });
   });
 
+  it('admits only effort-prefixed guest requests through the group command filter', async () => {
+    await runInScope(createFeishuScope({ host: null, guests: true, groupActivation: () => 'always' }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const accepted = ['/low 问题', '/medium 问题', '/high 问题', '/max，问题'];
+        for (const [i, text] of [...accepted, '/maximise', '/stop', '!stop'].entries()) {
+          await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({
+            sender: STRANGER, messageId: 'om_effort_' + i, text, mentions: [],
+          }));
+        }
+        expect(events.map(event => event.text)).toEqual(accepted);
+        expect(events.every(event => event.speaker?.isOwner === false)).toBe(true);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
+
   it('per-group guest access admits members only in the allowed group', async () => {
     await runInScope(createFeishuScope({ host: null, guests: (chatId) => chatId === 'oc_open' }), async () => {
       try {

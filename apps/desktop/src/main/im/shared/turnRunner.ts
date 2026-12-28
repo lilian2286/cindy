@@ -29,6 +29,8 @@ import {
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../shared/botImConnection';
 import { createFeishuGroupRuntime, guestReadScope, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
 import { prepareGuestRead } from '../feishu/guestRead.js';
+import type { FeishuMessageEffort } from '../feishu/messageEffort.js';
+import { effortUnavailable, resolveMessageEffort } from '../feishu/resolveMessageEffort.js';
 import { feishuGuestWikiContext } from '../feishu/guestWiki.js';
 import { imChatSource } from './chatSources.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
@@ -404,6 +406,7 @@ interface TurnState extends MediaCollection {
 }
 
 interface QueuedSend {
+  messageEffort?: FeishuMessageEffort;
   queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
   claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number; dispatch?: (startedAt?: number) => void };
   checkNew?: () => void;
@@ -544,6 +547,7 @@ type DefaultRouteTargetResolution =
   | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string } };
 
 export interface ImRunAgentTurnArgs {
+  messageEffort?: FeishuMessageEffort;
   beforeProviderStart?: () => Promise<void>;
   isInputCurrent?: () => boolean;
   sourceDescription?: string;
@@ -1889,6 +1893,7 @@ export function createTurnRunner(
       && groupRuntime.scope.triggerMessageId === userMessageId ? guestReadScope(groupRuntime) : undefined;
     const channelNote = withFeishuGroupCapabilities(args.channelNoteSource, groupRuntime, reads);
     const item: QueuedSend = {
+      ...(channel === 'feishu' && args.messageEffort ? { messageEffort: args.messageEffort } : {}),
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
       ...directReplySourceFor(target, botContextId, userId, effectiveRequesterIsOwner),
@@ -2248,6 +2253,19 @@ export function createTurnRunner(
       && group.scope.inputClientId === item.prePersistedUserMessage?.clientId);
   }
 
+  async function effortForSend(state: SessionState, item: QueuedSend) {
+    if (!item.messageEffort) return;
+    const session = state.makerSession;
+    const providerId = getSessionProvider(session.id) ?? state.providerId;
+    const selected = await resolveMessageEffort(session, providerId, item.messageEffort, listImProviders)
+      .catch(() => undefined);
+    if (item.turn.stopRequested || state.disposalIntent || item.turn.terminalKind === 'aborted') throw new Error('aborted');
+    if (!selected || session !== state.makerSession || providerId !== (getSessionProvider(session.id) ?? state.providerId)) {
+      throw new Error('IM_MESSAGE_EFFORT_UNAVAILABLE');
+    }
+    return selected;
+  }
+
   async function prepareGroupDispatch(
     state: SessionState, userId: string, item: QueuedSend,
   ): Promise<{ toolsDisabled?: boolean; turnPermissionPolicy?: TurnPermissionPolicy }> {
@@ -2308,7 +2326,7 @@ export function createTurnRunner(
     item: QueuedSend,
     onEnqueued?: () => void,
   ): Promise<
-    { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string }
+    { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string; notice?: string }
   > {
     userId = item.turn.userId;
     const rowId = item.rowId;
@@ -2649,6 +2667,7 @@ export function createTurnRunner(
       }
 
       const groupSend = await prepareGroupDispatch(state, userId, item);
+      const messageEffort = item.messageEffort ? await effortForSend(state, item) : undefined;
       const effectiveTurnPolicy = groupSend.turnPermissionPolicy;
       const autoReviewSend = buildImAutoReviewSendOptions(
         rowId,
@@ -2663,6 +2682,7 @@ export function createTurnRunner(
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           guestRead: guestReadForSend(state, item),
+          ...(messageEffort ? { messageEffort } : {}),
           rawChannelText: item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
@@ -2945,6 +2965,13 @@ export function createTurnRunner(
         settleTurnTerminal(item.turn);
         if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
         return { kind: 'rejected', reason: 'aborted' };
+      }
+      if (item.messageEffort && err instanceof Error && err.message === 'IM_MESSAGE_EFFORT_UNAVAILABLE') {
+        await handleSendPreDispatchFailure(state, userId, {
+          turn: item.turn, source: failureSource, reason: err.message, context: buildSendContext(rowId),
+          localizedError: effortUnavailable, onEarlyReject: item.onEarlyReject,
+        });
+        return { kind: 'rejected', reason: err.message, notice: effortUnavailable };
       }
       const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(err, item, state);
       if (turnPolicyFailureReason) {
@@ -5844,6 +5871,7 @@ export function createTurnRunner(
           )
         : baseMsg;
       const groupSend = await prepareGroupDispatch(state, userId, item);
+      const messageEffort = item.messageEffort ? await effortForSend(state, item) : undefined;
       const effectiveTurnPolicy = groupSend.turnPermissionPolicy;
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
@@ -5861,6 +5889,7 @@ export function createTurnRunner(
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
           guestRead: guestReadForSend(state, item),
+          ...(messageEffort ? { messageEffort } : {}),
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
@@ -6062,6 +6091,13 @@ export function createTurnRunner(
       }
     } catch (err) {
       if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+      if (item.messageEffort && err instanceof Error && err.message === 'IM_MESSAGE_EFFORT_UNAVAILABLE') {
+        if (isStillCurrent() && !state.disposalIntent) {
+          turn.overloadRetryPending = false;
+          await handleTurnErrorAsync(state, userId, { message: effortUnavailable });
+        }
+        return;
+      }
       log.warn(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );

@@ -1,4 +1,5 @@
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
+import { parseFeishuMessageEventEffort } from '../feishu/messageEffort.js';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
 import { buildInboundMessageFacts, reactToMessageAutomatically } from '@cindy/im';
@@ -93,8 +94,9 @@ export function createMessageHandler(
         `textLen=${event.text.length} att=${event.attachments.length} unsupported=${event.unsupported.length}`,
     );
 
+    const effort = channel === 'feishu' && !event.protectedContent ? parseFeishuMessageEventEffort(event) : undefined;
     const pureTextCommandInput =
-      event.text.length > 0 && event.attachments.length === 0 && event.unsupported.length === 0;
+      !effort && event.text.length > 0 && event.attachments.length === 0 && event.unsupported.length === 0;
     const commandLike =
       pureTextCommandInput && (isStopCommand(event.text) || looksLikeSlashCommand(event.text));
     if (commandLike && !isCommandAuthorized(event)) {
@@ -292,6 +294,19 @@ export function createMessageHandler(
 
     if ((channel === 'imessage' || channel === 'feishu') && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
+    if (effort) {
+      if (!effort.text || looksLikeSlashCommand(effort.text) || isStopCommand(effort.text)) {
+        event.assertCurrent?.();
+        const notice = '请在推理档位后加上问题正文，例如「/high 整理项目规则」。本次没有更改任何设置。';
+        if (!await consumeOpenerWithText(event.senderId, notice)) {
+          await im.sendText(event.senderId, notice, { threadTs: event.scopeKey });
+        }
+        event.delivery?.accept();
+        return;
+      }
+      event = { ...event, text: effort.text };
+    }
+
     const hasContent = event.text.length > 0 || event.attachments.length > 0
       || event.unsupported.some(entry => entry.retrievable);
     const reportedUnsupported = event.unsupported.filter(entry => !entry.retrievable);
@@ -476,6 +491,7 @@ export function createMessageHandler(
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,
+        ...(effort ? { messageEffort: effort.requested } : {}),
         ...(event.protectedContent === true ? { protectedContent: true } : {}),
         ...(turnPermissionPolicy ? { turnPermissionPolicy } : {}),
         ...(groupHistoryAccess ? { groupHistoryAccess } : {}),

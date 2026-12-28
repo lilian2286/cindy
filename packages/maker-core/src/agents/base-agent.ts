@@ -1429,6 +1429,7 @@ export interface PinnedSkillInvocation {
 export interface MainOwnedSendContext {
   readonly origin: TurnPermissionOrigin;
   readonly guestRead?: (input: unknown) => Promise<string>;
+  readonly messageEffort?: { readonly model: string; readonly effort: Effort };
   readonly rawChannelText?: string;
   readonly autoReviewReferences?: AutoReviewUserReferences;
 }

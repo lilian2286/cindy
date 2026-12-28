@@ -1071,6 +1071,54 @@ describe('turnRunner: connection handed to a companion bot', () => {
     h.emit({ type: 'done', data: null } as AgentEvent);
   });
 
+  it('binds each queued Feishu group effort to its sender and dispatch-time model', async () => {
+    const create = vi.mocked(getMaker().createSession);
+    const original = create.getMockImplementation()!;
+    create.mockImplementation(async options => {
+      const session = await original(options);
+      Object.assign(session, {
+        agentKind: 'codex', model: 'bot-model', readOnlyTools: true,
+        capabilities: { effort: { supported: true }, effortLevels: [{ id: 'low' }, { id: 'xhigh' }] },
+      });
+      noteFeishuGroupRuntimeStarted(session.id);
+      return session;
+    });
+    const [provider] = await mocks.listProviders();
+    provider.agents.push('codex');
+    provider.routing.codex = provider.routing['claude-code'];
+    provider.models.codex = [{ id: 'bot-model', efforts: ['xhigh', 'low', 'ultra'] }];
+    const appId = 'cli_demo';
+    companion.readBinding.mockImplementation((id: string) => id === appId ? binding : null);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+    });
+    const userId = 'g/oc_team';
+    const submit = (respondent: string, id: string, messageEffort?: 'max' | 'low' | 'high') => runner.runAgentTurn({
+      botContextId: appId, userId, userMessageId: id, text: '问题 ' + id, attachments: [], messageEffort,
+      channelToolScope: {
+        channel: 'feishu', chatKind: 'group', chatId: 'oc_team', threadId: '', respondent,
+        botId: appId, laneUserId: userId, requesterIsOwner: false, triggerMessageId: id,
+        companion: true, assertCurrent: vi.fn(), readGroupPolicy: () => DEFAULT_FEISHU_GROUP_BOT_POLICY,
+        im: { getOwnerOpenId: () => 'ou_owner', getService: () => 'feishu', getBotAppId: () => appId } as never,
+      },
+    });
+    await submit('ou_a', 'om_a', 'max');
+    const h = harnesses.get('lane:im:feishu:cli_demo:g:oc_team')!;
+    expect(h.send).toHaveBeenCalledOnce();
+    await submit('ou_b', 'om_b', 'low');
+    await submit('ou_c', 'om_c');
+    for (const [i, effort] of ['xhigh', 'low', undefined].entries()) {
+      await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(i + 1));
+      const options = h.send.mock.calls[i]![1];
+      expect(options[MAIN_OWNED_SEND_CONTEXT].messageEffort).toEqual(effort ? { effort, model: 'bot-model' } : undefined);
+      expect(options.toolsDisabled).toBe(true);
+      h.emit({ type: 'done', data: null } as AgentEvent);
+    }
+    await submit('ou_b', 'om_d', 'high');
+    await vi.waitFor(() => expect(JSON.stringify(mocks.im.sendText.mock.calls)).toContain('推理档位'));
+    expect(h.send).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     '给我介绍目前的项目中哪些系统有红点规则',
     '策划案中带有调优字样的文档优先级都更高，是对原有系统做出的调整。你能根据调优&优化需求文档的日期排序理清楚最新规则吗？',

@@ -3047,6 +3047,41 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it.each(['completed', 'failed', 'interrupted'])('limits Feishu reasoning to the original turn after %s', async status => {
+    const agent = new CodexAgent(createDeps());
+    let turn = 0;
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ConfigRead) return { config: {} };
+      if (method === Method.TurnStart) return { turn: { id: 't' + ++turn } };
+    }, { userAgent: 'mock-codex/0.180.0' });
+    const model = 'gpt-5.4';
+    const handle = await agent.startSession({ workingDir: '/repo', model, effort: 'medium' });
+    const message = { type: 'user' as const, content: '分析本条问题' };
+    const context = {
+      origin: { kind: 'im' as const, channel: 'feishu' as const, taskId: 'om_one' },
+      messageEffort: { effort: 'xhigh' as const, model },
+    };
+    try {
+      expect(() => handle.validateSendOptions?.({
+        [MAIN_OWNED_SEND_CONTEXT]: { ...context, messageEffort: { ...context.messageEffort, model: 'other' } },
+      })).toThrow('IM_MESSAGE_EFFORT_UNAVAILABLE');
+      await handle.send(message, { [MAIN_OWNED_SEND_CONTEXT]: context });
+      const handlers = host.getThreadHandlers()!;
+      handlers.threadSettingsUpdated!({ threadId: handle.id, threadSettings: { model, modelProvider: 'openai', effort: 'xhigh' } });
+      expect(handle.getEffort?.()).toBe('medium');
+      handlers.turnCompleted!({ threadId: handle.id, turn: { id: 't1', status,
+        ...(status === 'failed' ? { error: { message: 'request failed' } } : {}),
+      } } as never);
+      await handle.send(message);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)
+        .map(([, params]) => (params as { effort: string }).effort)).toEqual(['xhigh', 'medium']);
+      expect(host.request.mock.calls.some(([method]) => method === Method.ThreadSettingsUpdate)).toBe(false);
+      expect(handle.getEffort?.()).toBe('medium');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('dispatches only the current Feishu input through the isolated group reader', async () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-guest-query-'));
     tempRoots.push(workspace);

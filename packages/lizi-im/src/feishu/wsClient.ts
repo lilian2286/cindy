@@ -1005,7 +1005,8 @@ async function processClaimedMessage(
 
   const parsed = parseIncoming(msgType, rawContent);
   const senderIsOwner = ownerGuard.check(senderOpenId);
-  if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
+  const effortMessage = isGroup && msgType === 'text' && /^\/(?:low|medium|high|max)(?=$|[\s:：,，])/i.test(parsed.text);
+  if (!senderIsOwner && !effortMessage && /^\s*[/!]/.test(parsed.text)) {
     abandonUnpairedFlat?.();
     abandonTopic?.();
     return;

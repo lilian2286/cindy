@@ -25,7 +25,7 @@ import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } 
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
-import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
+import { assembleSystemPromptSections, MAIN_OWNED_SEND_CONTEXT, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestControl, type ModelRequestInput, type SendOptions } from '../../base-agent.js';
 import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
 import type { AgentEvent, InteractionRequest } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
@@ -1410,6 +1410,97 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('applies a Feishu message effort only to the selected request and preserves Pi plugin control', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-feishu-effort-'));
+    const deps = buildDeps();
+    const model = 'deepseek/deepseek-v4-flash';
+    deps.capabilityAdditions = { availableModels: [{ id: model, displayName: 'Thinking fixture',
+      contextWindow: 200_000, efforts: ['low', 'high'], defaultEffort: 'high' }] };
+    deps.resolvePiGatewayModelApi = () => 'openai-completions';
+    deps.resolvePiGatewayModelSpec = () => ({ api: 'openai-completions',
+      compat: { thinkingFormat: 'deepseek', maxTokensField: 'max_tokens' },
+      thinkingLevelMap: { low: 'low', high: 'high' } });
+    let handle: AgentSessionHandle | undefined;
+    const before = seenRequests.length;
+    const context = { origin: { kind: 'im', channel: 'feishu', taskId: 'om_fixture' }, messageEffort: { model, effort: 'low' } } as const;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'feishu-effort', workingDir,
+        model, providerId: 'xd', effort: 'high', permissionMode: 'ask' });
+      const requested = { [MAIN_OWNED_SEND_CONTEXT]: context, toolsDisabled: true };
+      const prompt = { type: 'user', content: 'Reply briefly.' } as const;
+      for (const invalid of [
+        { ...context, origin: { kind: 'desktop' } },
+        { ...context, origin: { kind: 'im', channel: 'wechat', taskId: 'other' } },
+        { ...context, origin: { kind: 'im', channel: 'feishu' } },
+        { ...context, messageEffort: { model, effort: 'medium' } },
+        { ...context, messageEffort: { model: 'other', effort: 'low' } },
+      ] as const) {
+        await expect(handle.send(prompt, { [MAIN_OWNED_SEND_CONTEXT]: invalid })).rejects.toThrow('IM_MESSAGE_EFFORT_UNAVAILABLE');
+      }
+      await expect(handle.steer!(prompt, requested)).rejects.toThrow('IM_MESSAGE_EFFORT_UNAVAILABLE');
+      expect(seenRequests).toHaveLength(before);
+      const fixture = path.join(workingDir, 'private.txt');
+      writeFileSync(fixture, 'blocked-fixture');
+      scriptedResponses.push([
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'feishu-read',
+          type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'feishu-chat', object: 'chat.completion.chunk',
+        created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n', chatCompletionsStreamBody('done', model));
+      await sendCompletedTurn(handle, 'With effort', requested);
+      expect(handle.getEffort?.()).toBe('high');
+      await sendCompletedTurn(handle, 'Without effort');
+      const phases: string[] = [];
+      await sendCompletedTurn(handle, 'With effort and plugin', {
+        ...requested,
+        [MODEL_REQUEST_CONTROL]: async input => {
+          phases.push(input.phase);
+          if (input.phase === 'select') return { route: { providerId: 'xd', model, fastMode: false } };
+          return { request: { ...input.request, max_tokens: 1234 } };
+        },
+      });
+      await sendCompletedTurn(handle, 'Normal follow-up');
+      const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      expect(bodies.map(body => body.reasoning_effort)).toEqual(['low', 'low', 'high', 'low', 'high']);
+      expect(JSON.stringify(bodies[1].messages)).toContain('Tools are disabled for this host-owned text-only turn');
+      expect(JSON.stringify(bodies)).not.toContain('blocked-fixture');
+      expect(phases).toEqual(['select', 'payload']);
+      expect(bodies[3].max_tokens).toBe(1234);
+      expect(bodies[4].max_tokens).not.toBe(1234);
+      expect(handle.getEffort?.()).toBe('high');
+      const conflicts: [ModelRequestInput['phase'], ModelRequestControl][] = [
+        ['select', async () => ({ route: { model, providerId: 'another-provider' } })],
+        ['select', async () => ({ route: { model: 'another-model', providerId: 'xd' } })],
+        ['select', async () => ({ route: { model, providerId: 'xd', effort: 'high' } })],
+        ['payload', async input => input.phase === 'payload' ? { request: { ...input.request, model: 'another-model' } } : {}],
+        ['payload', async input => input.phase === 'payload' ? { request: { ...input.request, provider: 'another-provider' } } : {}],
+        ['payload', async input => input.phase === 'payload' ? { request: { ...input.request, reasoning_effort: 'high' } } : {}],
+        ['payload', async input => {
+          if (input.phase === 'payload') throw new Error('Plugin blocked this request');
+          return {};
+        }],
+      ];
+      for (const [phase, control] of conflicts) {
+        const events: AgentEvent[] = [];
+        await handle.send(prompt, { ...requested, [MODEL_REQUEST_CONTROL]: control });
+        for await (const event of handle.events()) {
+          events.push(event);
+          if (event.type === 'done') break;
+        }
+        expect(seenRequests.length, phase).toBe(before + 5);
+        if (phase === 'select') expect(events.some(event => event.type === 'error')).toBe(true);
+        else expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } });
+      }
+      await sendCompletedTurn(handle, 'Normal after failure');
+      expect(JSON.parse(seenRequests.at(-1)!.body).reasoning_effort).toBe('high');
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('handles oversized selected request bodies without waiting on a discarded RPC frame', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-large-'));
     const deps = buildDeps();
@@ -1827,7 +1918,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  async function sendCompletedTurn(handle: AgentSessionHandle, content: string) {
+  async function sendCompletedTurn(handle: AgentSessionHandle, content: string, options?: SendOptions) {
     const events: AgentEvent[] = [];
     const done = (async () => {
       for await (const event of handle.events()) {
@@ -1835,7 +1926,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         if (event.type === 'done') break;
       }
     })();
-    await handle.send({ type: 'user', content });
+    await handle.send({ type: 'user', content }, options);
     await done;
     expect(events.filter(event => event.type === 'error')).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });

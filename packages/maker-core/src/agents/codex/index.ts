@@ -5383,6 +5383,7 @@ assertRouteCurrent();
     let mutableCatalogModel: string | undefined = opts.model;
     let hasSelectedEffort = opts.effort !== undefined;
     let mutableEffort: Effort | null = opts.effort ?? 'high';
+    let messageEffort: Effort | undefined;
     let persistentEffortSupported = true;
     const currentWireEffort = () =>
       clampEffortForCodex(
@@ -7218,13 +7219,14 @@ assertRouteCurrent();
     function collaborationModeForTurn(
       planThisTurn: boolean,
       continuePlanCycleThisTurn = planCycleActive,
+      effort = currentWireEffort(),
     ): CollaborationModeParam | undefined {
       if (planThisTurn || continuePlanCycleThisTurn) {
         return {
           mode: 'plan',
           settings: {
             model: mutableModel,
-            reasoning_effort: currentWireEffort() ?? null,
+            reasoning_effort: effort ?? null,
             developer_instructions: null,
           },
         };
@@ -7235,7 +7237,7 @@ assertRouteCurrent();
           mode: 'default',
           settings: {
             model: mutableModel,
-            reasoning_effort: currentWireEffort() ?? null,
+            reasoning_effort: effort ?? null,
             developer_instructions: developerInstructions,
           },
         };
@@ -9282,7 +9284,7 @@ assertRouteCurrent();
     }
 
     const currentUpstreamIdleTimeoutMs = () =>
-      resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, currentWireEffort() ?? mutableEffort);
+      resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, messageEffort ?? currentWireEffort() ?? mutableEffort);
     const reasoningBurstLimit = 256;
     const reasoningWindowMs = 60_000;
     let reasoningTurnId: string | null = null;
@@ -13470,7 +13472,8 @@ assertRouteCurrent();
         if (mutableModel !== beforeModel) {
           refreshCodexAutoReviewerRoute(params.threadId);
         }
-        const nextEffort = reconcileMutableEffortFromThreadSettings(mutableEffort, s.effort);
+        const nextEffort = messageEffort && s.effort === messageEffort
+          ? mutableEffort : reconcileMutableEffortFromThreadSettings(mutableEffort, s.effort);
         const effortChanged = nextEffort !== mutableEffort;
         mutableEffort = nextEffort;
         if (effortChanged && isStoredCodexEffort(s.effort)) hasSelectedEffort = true;
@@ -13964,6 +13967,14 @@ assertRouteCurrent();
       get codexProductPromptDelivery() { return codexProductPromptDelivery; },
 
       validateSendOptions(sendOpts: SendOptions) {
+        const context = sendOpts[MAIN_OWNED_SEND_CONTEXT];
+        const requested = context?.messageEffort;
+        if (requested && (context.origin.kind !== 'im' || context.origin.channel !== 'feishu' || !context.origin.taskId
+          || opts.remoteHostId || hosted || hostedGuest || opts.deviceHosted || opts[LOCAL_AGENT_CLIENT] || reviewMode
+          || requested.model !== mutableModel || !isStoredCodexEffort(requested.effort)
+          || clampEffortForCodex(mutableModel, requested.effort, { supportsPersistent: persistentEffortSupported }) !== requested.effort)) {
+          throw new Error('IM_MESSAGE_EFFORT_UNAVAILABLE');
+        }
         if ((sendOpts.toolsDisabled || guestReadOnly) && (!host.isCodexProxyActive() || !textOnlyPolicyCleanups.has(threadId))) {
           throw new Error('Host text-only turns require an active Codex request policy proxy.');
         }
@@ -14001,6 +14012,9 @@ assertRouteCurrent();
           || internalOpts?.[CODEX_INTERACTION_CONTINUATION] === true;
         const nextToolsDisabled = guestReadOnly || (isContinuation ? activeToolsDisabled : sendOpts?.toolsDisabled === true);
         const context = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+        if (!isContinuation && (context?.messageEffort || messageEffort) && handle.isTurnRunning?.()) {
+          throw new Error('IM_MESSAGE_EFFORT_UNAVAILABLE');
+        }
         const nextGuestRead = isContinuation ? activeGuestRead : guestReadOnly && sendOpts?.toolsDisabled === true
           && context?.origin.kind === 'im' && context.origin.channel === 'feishu' && context.origin.taskId ? context.guestRead : undefined;
         if (handle.isTurnRunning?.() && (activeToolsDisabled !== nextToolsDisabled || activeGuestRead !== nextGuestRead)) {
@@ -14012,6 +14026,8 @@ assertRouteCurrent();
         }
         clearReconnectStall();
         if (sendOpts) handle.validateSendOptions?.(sendOpts);
+        if (!isContinuation) messageEffort = context?.messageEffort?.effort;
+        const effortForSend = messageEffort;
         activeTurnPermissionPolicy = sendOpts?.turnPermissionPolicy ?? null;
         activeToolsDisabled = nextToolsDisabled;
         activeGuestRead = nextGuestRead;
@@ -14147,13 +14163,13 @@ assertRouteCurrent();
             eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'codex' });
           }
         }
-        const collaborationMode = collaborationModeForTurn(requestedPlanTurn, continuePlanCycleThisTurn);
+        const collaborationMode = collaborationModeForTurn(requestedPlanTurn, continuePlanCycleThisTurn, effortForSend);
         const turnStartsInPlanMode = collaborationMode?.mode === 'plan';
         const turnParams: TurnStartParams = {
           threadId,
           input: turnInput,
           ...turnWorkspaceConfig,
-          effort: currentWireEffort(),
+          effort: effortForSend ?? currentWireEffort(),
           summary: 'auto',
           ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
           ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
@@ -14496,7 +14512,7 @@ assertRouteCurrent();
               } else if (resumeServiceTierGeneration !== serviceTierMutationGeneration) {
                 void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
               }
-              turnParams.effort = currentWireEffort();
+              turnParams.effort = effortForSend ?? currentWireEffort();
               if (mutableModel && mutableModel !== 'gpt-5') {
                 turnParams.model = mutableModel;
               } else {
@@ -14515,7 +14531,7 @@ assertRouteCurrent();
               if (turnParams.collaborationMode) {
                 turnParams.collaborationMode.settings.model = mutableModel;
                 turnParams.collaborationMode.settings.reasoning_effort =
-                  currentWireEffort() ?? null;
+                  turnParams.effort ?? null;
               }
               workspacePermissionProfileActive = 'permissions' in turnThreadWorkspaceConfig;
               workspacePermissionProfileFingerprint = workspacePermissionProfileActive
