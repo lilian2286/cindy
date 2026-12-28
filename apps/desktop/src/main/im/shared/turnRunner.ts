@@ -27,7 +27,7 @@ import {
   resolveFeishuGroupExecutionHandoff,
 } from '../feishu/permissionPolicy.js';
 import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../shared/botImConnection';
-import { createFeishuGroupRuntime, guestReadScope, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
+import { withFeishuJob, createFeishuGroupRuntime, guestReadScope, isFeishuGroupScopeCurrent, matchesFeishuGroupRuntime, withFeishuGroupPreparation, type FeishuGroupRuntime } from '../feishu/groupRuntime.js';
 import { prepareGuestRead } from '../feishu/guestRead.js';
 import type { FeishuMessageEffort } from '../feishu/messageEffort.js';
 import { effortUnavailable, resolveMessageEffort } from '../feishu/resolveMessageEffort.js';
@@ -361,6 +361,8 @@ interface TurnState extends MediaCollection {
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle | null> | null;
   streamingStartFailed: boolean;
+  feishuRequest?: IMMessageEvent['feishuRequest'];
+  feishuWorker?: boolean;
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
@@ -489,6 +491,7 @@ interface SessionState {
   resolveDetachDrain: ((outcome: DetachDrainOutcome) => void) | null;
   attached: boolean;
   botLane: 'canonical' | 'channel' | null;
+  needsFeishuRebuild?: boolean;
   scheduledTranspond: ScheduledTranspond | null;
   pendingTranspondTokenRate: number | null;
   pendingTranspondFinals: number;
@@ -548,6 +551,8 @@ type DefaultRouteTargetResolution =
   | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string } };
 
 export interface ImRunAgentTurnArgs {
+  feishuRequest?: IMMessageEvent['feishuRequest'];
+  feishuWorker?: boolean;
   messageEffort?: FeishuMessageEffort;
   beforeProviderStart?: () => Promise<void>;
   isInputCurrent?: () => boolean;
@@ -597,6 +602,7 @@ export type ImTurnDispatch =
       sessionId: string;
       acceptedAt: number;
       terminal: Promise<ImTurnTerminal>;
+      cancel?: () => void;
     }
   | {
       kind: 'busy' | 'rejected';
@@ -927,17 +933,19 @@ export function createTurnRunner(
     userId: string,
     scopeKey: string | undefined,
     create: boolean,
+    workerId?: string,
   ): Promise<RouteTarget | CompanionRouteUnavailable | 'absent' | null> {
     const companion = deps.companion;
     const botId = companionBotIdFor(botContextId, userId);
     if (!companion || !botId || !adapter.companionLane) return null;
     const lane = adapter.companionLane(userId, scopeKey);
+    if (workerId && lane.kind !== 'group') return null;
     const target: ImCompanionSessionTarget =
       lane.kind === 'owner-dm'
         ? { kind: 'canonical' }
         : {
             kind: 'channel',
-            routeKey: companionLaneRouteKey(channel, botContextId, lane),
+            routeKey: (workerId ? 'feishu-job:' + workerId + ':' : '') + companionLaneRouteKey(channel, botContextId, lane),
             title: adapter.sessions.defaultTitle(userId),
           };
     let failure: { errorCode: string; message: string };
@@ -1118,6 +1126,24 @@ export function createTurnRunner(
       beforeProviderStart: () => Promise<void>;
     },
   ): Promise<ImTurnDispatch> {
+    if (args.feishuWorker) {
+      const request = args.feishuRequest;
+      const scope = args.channelToolScope;
+      const botId = companionBotIdFor(args.botContextId, args.userId);
+      if (channel !== 'feishu' || !botId || !request || args.notificationSessionId ||
+        scope?.channel !== 'feishu' || !scope.companion || scope.chatKind !== 'group' ||
+        !scope.respondent || scope.triggerMessageId !== args.userMessageId || !scope.assertCurrent) {
+        return { kind: 'rejected', reason: 'IM_JOB_SCOPE_MISSING' };
+      }
+      return withFeishuJob({
+        id: request.id, botId, owner: resolveTurnRequesterIsOwner(args.requesterIsOwner, scope), text: args.text,
+        check() {
+          request.check();
+          scope.assertCurrent?.();
+          if (companionBotIdFor(args.botContextId, args.userId) !== botId) throw new Error('IM_JOB_BINDING_CHANGED');
+        },
+      }, () => dispatchAgentTurnInternal(args));
+    }
     return dispatchAgentTurnInternal(args);
   }
 
@@ -1173,9 +1199,12 @@ export function createTurnRunner(
       return { kind: 'rejected', reason: 'guest_policy_missing' };
     }
 
-    const routed = args.notificationSessionId
+    const routed = args.feishuWorker
+      ? await resolveCompanionRouteTarget(botContextId, userId, scopeKey, true, args.feishuRequest!.id)
+      : args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
       : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true, skipBinding: guestCapped && !companionBotIdFor(botContextId, userId) });
+    if (routed === 'absent' || (!routed && args.feishuWorker)) return { kind: 'rejected', reason: 'IM_JOB_UNAVAILABLE' };
     if (routed && 'kind' in routed) {
       const notice = companionUnavailableText(routed);
       if (args.queueMode === 'internal') {
@@ -1262,8 +1291,14 @@ export function createTurnRunner(
           }
           if (JSON.stringify(readPolicy()) !== snapshot) throw new Error('IM group policy changed');
         } };
-        groupRuntime = { sessionId: target.row.id, companionId: target.botOwned?.botId, policy, turn, scope };
+        groupRuntime = { isolateSender: !!args.feishuRequest, sessionId: target.row.id, companionId: target.botOwned?.botId, policy, turn, scope };
       }
+    }
+    if (args.feishuWorker) {
+      if (!target.botOwned || (!args.requesterIsOwner && !groupRuntime)) {
+        return { kind: 'rejected', reason: 'IM_JOB_POLICY_MISSING' };
+      }
+      args.feishuRequest!.assign(target.row.id);
     }
     const coldCompanion = target.botOwned && !sessionStates.has(target.row.id)
       && !wiringInFlight.has(target.row.id) && !getMaker().getSession(target.row.id);
@@ -1684,7 +1719,9 @@ export function createTurnRunner(
       streamingStartFailed: false,
       sentStructuredPlan: false,
       outboundTurnToken: null,
-      streamingOutputInvalidated: false,
+      feishuRequest: args.feishuRequest,
+      feishuWorker: args.feishuWorker,
+      streamingOutputInvalidated: !!args.feishuRequest,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
       mediaAbsPaths: [],
       deliveredArtifacts: { markers: new Set(), absPaths: new Set() },
@@ -1962,7 +1999,7 @@ export function createTurnRunner(
     ) {
       if (args.queueMode === 'external') {
         try {
-          const steered = target.botOwned && adapter.steerWhileBusy
+          const steered = !args.feishuRequest && target.botOwned && adapter.steerWhileBusy
             ? await steerCompanionInput(state, item, target.botOwned.botId, preWire.isCurrent) : null;
           return steered ?? (preWire.isCurrent()
             ? { kind: 'busy', reason: 'session_running' }
@@ -1992,6 +2029,12 @@ export function createTurnRunner(
       sessionId: row.id,
       acceptedAt: dispatch.acceptedAt,
       terminal: turn.terminalPromise,
+      ...(args.feishuRequest ? { cancel: () => {
+        if (state.queue[0] !== turn || turn.done || turn.stopRequested) return;
+        turn.stopRequested = true;
+        turn.permissionWait?.abort();
+        void state.makerSession.abort().catch(() => log.warn('IM_JOB_ABORT_FAILED'));
+      } } : {}),
     };
   }
 
@@ -2293,7 +2336,7 @@ export function createTurnRunner(
     group?.scope.assertCurrent?.();
     if (!matchesFeishuGroupRuntime(state.makerSession, group)) {
       await refreshSessionAfterPendingAgentSwitch(state, item.rowId, userId, {
-        forceRebuildSession: state.makerSession, group,
+        forceRebuildSession: state.makerSession, allowRebuildOnClosed: !!item.turn.feishuRequest, group,
       });
       if (!matchesFeishuGroupRuntime(state.makerSession, group)) throw new Error('IM group runtime unavailable');
     }
@@ -2432,6 +2475,18 @@ export function createTurnRunner(
     const permissionWait = new AbortController();
     item.turn.permissionWait = permissionWait;
     try {
+      if (item.turn.feishuRequest) {
+        item.turn.feishuRequest.check();
+        if (state.needsFeishuRebuild) {
+          await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, {
+            allowRebuildOnClosed: true, forceRefresh: true, group: item.groupRuntime,
+          });
+          state.needsFeishuRebuild = false;
+        }
+        if (!matchesFeishuGroupRuntime(state.makerSession, item.groupRuntime)) {
+          await prepareGroupDispatch(state, userId, item);
+        }
+      }
       if (item.guestNote) item.groupRuntime?.scope.assertCurrent?.();
       if (item.turn.notificationReply) {
         await item.turn.revalidateNotificationReply?.();
@@ -2700,6 +2755,7 @@ export function createTurnRunner(
       const guest = prepareGuestMessage(state, item, outgoingMessage as UserMessage);
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(guest.message, {
         planMode: false,
+        ...(item.turn.feishuRequest ? { onTurnReserved: (generation: number) => { item.turn.imInputGeneration = generation; } } : {}),
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
@@ -2724,11 +2780,11 @@ export function createTurnRunner(
           const noticeSession = state.makerSession;
           const noticeScope = item.turn.scopeKey;
           bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
+            if (item.turn.feishuRequest || sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
             return im.sendText(userId, text, { threadTs: noticeScope });
           }, log);
           bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
+            if (item.turn.feishuRequest || sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
             return im.sendText(userId, text, { threadTs: noticeScope });
           });
           if (effectiveTurnPolicy) {
@@ -2850,8 +2906,10 @@ export function createTurnRunner(
                 });
           await item.beforeProviderStart?.();
           await prepare();
+          item.turn.feishuRequest?.start(rowId, !!item.turn.feishuWorker);
         },
         onDispatching: () => {
+          item.turn.feishuRequest?.check();
           if (item.claim) item.checkNew?.();
           if (item.claim?.phase !== 'dispatched' && !transitionClaim(item, 'dispatched')) throw new Error('SESSION_CLOSED');
           acceptedAt = Date.now();
@@ -3267,6 +3325,7 @@ export function createTurnRunner(
     state.providerId = rowStartOverride.providerId === undefined ? row.providerId ?? null : rowStartOverride.providerId;
     let current = maker.getSession(sessionId);
     if (current && options?.forceRebuildSession === current && describeUnusableRuntime(current) === null) {
+      if (channel === 'feishu' && options?.allowRebuildOnClosed) state.needsFeishuRebuild = true;
       rebuildingRuntimeCloses.add(current);
       if (typeof maker.closeSessionIfCurrent === 'function') {
         await maker.closeSessionIfCurrent(current, 'runtime-refresh');
@@ -3342,6 +3401,7 @@ export function createTurnRunner(
         (reason === 'agent-switch' || reason === 'runtime-refresh') && maker.getSessionCloseReason(previous) === reason) {
       runtimeReplacements.set(previous, { next: current, account, reason });
     }
+    state.needsFeishuRebuild = false;
     rebindSessionOutput(state, current, userId);
     wireSessionToIpcExternal(current);
   }
@@ -4097,6 +4157,11 @@ export function createTurnRunner(
       const state = sessionStates.get(localSessionId);
       if (!state) return;
       const turn = state.queue[0];
+      if (turn?.feishuRequest && (
+        (event.sessionInstanceId && event.sessionInstanceId !== state.makerSession.instanceId) ||
+        (event.sessionTurnGeneration !== undefined && event.sessionTurnGeneration !== turn.imInputGeneration) ||
+        (event.turnOrigin && (event.turnOrigin.kind !== 'user' || event.turnOrigin.surface !== 'im'))
+      )) return;
       if (!turn) {
         const channelOwned = ownsChannelOutput(state);
         if (!state.suppressChannelOutput && (
@@ -4440,7 +4505,7 @@ export function createTurnRunner(
   }
 
   function ensureActivityTicker(turn: TurnState): void {
-    if (turn.activityTicker || turn.done) return;
+    if (turn.feishuRequest || turn.activityTicker || turn.done) return;
     turn.activityTicker = setInterval(() => {
       if (turn.done) {
         clearActivityTicker(turn);
@@ -4996,7 +5061,7 @@ export function createTurnRunner(
   }
 
   function beginOutboundTurnFor(turn: TurnState): void {
-    if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
+    if (turn.feishuRequest || turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
     try {
       turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
     } catch (err) {
@@ -5518,6 +5583,7 @@ export function createTurnRunner(
   }
 
   function ensureStreamingHandle(turn: TurnState): Promise<StreamingTextHandle | null> {
+    if (turn.feishuRequest) return Promise.resolve(null);
     if (turn.streamingHandle) return Promise.resolve(turn.streamingHandle);
     if (turn.streamingStartFailed) return Promise.resolve(null);
     if (turn.streamingHandlePromise) return turn.streamingHandlePromise;
@@ -5922,6 +5988,7 @@ export function createTurnRunner(
       const guest = prepareGuestMessage(state, item, retryOutgoing as UserMessage);
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(guest.message, {
         planMode: false,
+        ...(turn.feishuRequest ? { onTurnReserved: (generation: number) => { turn.imInputGeneration = generation; } } : {}),
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
@@ -5951,11 +6018,11 @@ export function createTurnRunner(
           const noticeSession = state.makerSession;
           const noticeScope = turn.scopeKey;
           bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
+            if (item.turn.feishuRequest || sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
             return im.sendText(userId, text, { threadTs: noticeScope });
           }, log);
           bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
+            if (item.turn.feishuRequest || sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
             return im.sendText(userId, text, { threadTs: noticeScope });
           });
           if (effectiveTurnPolicy) {
@@ -6056,6 +6123,7 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
+          turn.feishuRequest?.check();
           await prepare();
         },
         onAccepted: async () => {
@@ -6223,7 +6291,10 @@ export function createTurnRunner(
       turn.terminalKind === 'aborted' ||
       completionData?.cancelled === true ||
       completionData?.stopReason === 'cancelled';
-    if (aborted) clearRunningIndicators(turn.presenter.activity);
+    if (aborted) {
+      turn.terminalKind = 'aborted';
+      clearRunningIndicators(turn.presenter.activity);
+    }
     state.hasObservedProgress = true;
     userId = turn.userId;
     clearOverloadRetryTimer(turn);
@@ -6256,6 +6327,9 @@ export function createTurnRunner(
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')
         : rawFinalView;
+    if (turn.feishuRequest && !aborted && !turn.presenter.wholeText().trim() && planMarkdownFallback) {
+      turn.presenter.replaceBody(renderPlanMarkdown(planMarkdownFallback));
+    }
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
       turn.streamingHandle?.close();
@@ -6441,7 +6515,7 @@ export function createTurnRunner(
       } catch {
       }
     }
-    if (turn.terminalErrorCode === 'codex_reasoning_stalled' && !turn.presenter.wholeText().trim()) {
+    if (turn.terminalErrorCode === 'codex_reasoning_stalled' && (turn.feishuRequest || !turn.presenter.wholeText().trim())) {
       turn.presenter.replaceBody(msg);
     }
     settleTurnTerminal(turn);
@@ -7167,6 +7241,13 @@ export function createTurnRunner(
   return {
     attachSessionOutput: (session, userId, route, source) => {
       const existing = sessionStates.get(session.id);
+      if (channel === 'feishu' && decodeFeishuLaneUserId(userId) && isRelayedChannelTurnSource(source)) {
+        if (existing && !existing.queue.length) {
+          existing.suppressChannelOutput = true;
+          existing.relayedTurn = false;
+        }
+        return;
+      }
       const mirrorLocal = route?.mirrorLocal === true;
       if (existing) {
         if (mirrorLocal && (existing.queue.length > 0 || existing.scheduledTranspond ||
@@ -7251,6 +7332,7 @@ export function createTurnRunner(
       if (state?.makerSession !== session) return false;
       if (state.queue.length > 0) return true;
       state.suppressChannelOutput = source === 'local-only' ||
+        (channel === 'feishu' && !!decodeFeishuLaneUserId(state.userId) && isRelayedChannelTurnSource(source)) ||
         ((source === 'provider-wake' || source === 'provider-wake-local') && state.suppressChannelOutput === true);
       state.replyInputBound = source === 'provider-wake' && !!request &&
         request.sessionId === session.id && request.sessionId === state.replyInputRequest?.sessionId &&

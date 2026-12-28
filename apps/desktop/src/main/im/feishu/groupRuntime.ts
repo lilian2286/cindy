@@ -2,13 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Session } from '@cindy/maker-core';
 import { evaluateFeishuGuestReads } from '@cindy/maker-shared/execution-policy';
 import type { FeishuGroupBotPolicy } from '../../../shared/botImConnection.js';
-import { parseLaneRouteKey, companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute.js';
+import { feishuJobRoute, parseLaneRouteKey, companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute.js';
 import type { ChannelToolScope } from '../shared/channelToolScope.js';
 import { resolveFeishuGroupTurn } from './permissionPolicy.js';
 
 export interface FeishuGroupRuntime {
   sessionId: string;
   companionId?: string;
+  isolateSender?: boolean;
   scope: ChannelToolScope & { channel: 'feishu' };
   policy: FeishuGroupBotPolicy;
   turn: ReturnType<typeof resolveFeishuGroupTurn>;
@@ -27,7 +28,7 @@ function runtimeKey(group: FeishuGroupRuntime) {
   return JSON.stringify([group.companionId, group.scope.botId, group.scope.chatId,
     group.turn.sessionOptions, group.turn.effectivePermissionMode, tier,
     group.policy.guestPermission, group.turn.allowGuestMemory, group.policy.systemPrompt, group.policy.guestWiki,
-    group.policy.guestProjects, group.policy.projectDir, guestReadScope(group) ? group.scope.respondent : null]);
+    group.policy.guestProjects, group.policy.projectDir, group.isolateSender || guestReadScope(group) ? group.scope.respondent : null]);
 }
 
 export function guestReadScope(group: FeishuGroupRuntime) {
@@ -40,11 +41,35 @@ export function guestReadScope(group: FeishuGroupRuntime) {
   }, scope.respondent);
 }
 
+type FeishuJob = {
+  id: string; botId: string; owner: boolean; text: string; check(): void;
+  sessionId?: string; project?: Promise<string | undefined>;
+};
+const jobs = new AsyncLocalStorage<FeishuJob>();
+
+export function withFeishuJob<T>(job: FeishuJob, start: () => Promise<T>) {
+  job.check();
+  return jobs.run(job, start);
+}
+
+export function currentFeishuJob(routeKey: string | null, botId: string, sessionId: string) {
+  const route = feishuJobRoute(routeKey);
+  if (!route) return;
+  const job = jobs.getStore();
+  if (!job || route.requestId !== job.id || job.botId !== botId || (job.sessionId && sessionId !== job.sessionId))
+    throw new Error('IM_JOB_SCOPE_EXPIRED');
+  job.check();
+  job.sessionId = sessionId;
+  return job;
+}
+
 export function readChannelGroupPolicy(botId: string, sessionId: string, routeKey: string) {
+  const job = currentFeishuJob(routeKey, botId, sessionId);
   const group = preparing.getStore()?.group;
+  if (job && !job.owner && group?.sessionId !== sessionId) throw new Error('IM_JOB_POLICY_MISSING');
   if (!group || group.sessionId !== sessionId) return null;
   if (group.companionId !== botId) throw new Error('IM companion binding changed');
-  const lane = parseLaneRouteKey(companionConnectionRouteKeyPrefix('feishu', group.scope.botId), routeKey);
+  const lane = parseLaneRouteKey(companionConnectionRouteKeyPrefix('feishu', group.scope.botId), feishuJobRoute(routeKey)?.lane ?? routeKey);
   if (!lane || lane.kind === 'guest-dm' || lane.chatId !== group.scope.chatId
     || (lane.threadId ?? '') !== group.scope.threadId) throw new Error('IM group route changed');
   return {

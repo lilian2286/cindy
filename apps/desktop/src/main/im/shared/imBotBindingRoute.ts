@@ -19,6 +19,11 @@ export interface ImCompanionRouteDeps {
   prepareSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
 }
 
+export function feishuJobRoute(route: string | null | undefined) {
+  const match = /^feishu-job:([a-f0-9-]{36}):(im:feishu:[^:]+:g:[^:]+(?::t:[^:]+)?)$/.exec(route ?? '');
+  return match ? { requestId: match[1]!, lane: match[2]! } : null;
+}
+
 export function companionConnectionRouteKeyPrefix(channel: string, botContextId: string): string {
   return `im:${channel}:${botContextId}:`;
 }

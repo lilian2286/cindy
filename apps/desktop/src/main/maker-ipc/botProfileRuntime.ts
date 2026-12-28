@@ -21,6 +21,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
+import { currentFeishuJob } from '../im/feishu/groupRuntime.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 import { ensureBotChatOnlyWorkspaceDir } from './botProfileFolder.js';
 import { buildDefaultBotIdentity } from '../../shared/botProfileDefaults.js';
@@ -177,6 +178,7 @@ export interface BotProfileRuntimeDeps {
     workspaceRules?: string;
     coreMemorySummary?: string;
   }>;
+  createFeishuJobWorkspace?: (sessionId: string, directory: string, check: () => void) => Promise<string>;
   listLinkedProjectDirs?: (input: { botId: string }) => Promise<string[]>;
   readGroupBotSettings?: (input: { groupId: string; botId: string }) => GroupBotSettings | null;
 }
@@ -540,6 +542,7 @@ export async function hydrateBotProfileRuntime(
     || (!!row.routeKey && !row.routeKey.includes(':access:'))
   );
   const isGuestGroupLane = row.role === 'group' && !isOwnerGroupLane;
+  const job = row.role === 'channel' ? currentFeishuJob(row.routeKey, row.botId, opts.id) : undefined;
   const pluginImGuest = row.role === 'channel' && isPluginImGuestRouteKey(row.routeKey);
   const readChannelPolicy = pluginImGuest ? deps.readPluginImGroupPolicy : deps.readChannelGroupPolicy;
   const channelSettings = row.role === 'channel' && row.routeKey
@@ -554,9 +557,34 @@ export async function hydrateBotProfileRuntime(
   const anonymousPluginGuest = pluginImGuest && !channelGroup;
   const chatOnly = anonymousPluginGuest || (row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? ''));
   const readOnlyProject = channelGroup?.readOnlyTools || (groupId !== null && isReadOnlyProjectGroupLane(row.routeKey));
-  const restrictedGuest = chatOnly || readOnlyProject || !!channelGroup;
+  if (job && !job.owner && !channelGroup) throw new Error('IM_JOB_POLICY_MISSING');
+  const restrictedGuest = chatOnly || readOnlyProject || !!channelGroup || !!job;
   const rawCapabilities = parseObject(version.capabilitiesJson);
-  if (pluginImGuest || channelGroup) {
+  if (job) {
+    opts.resumeSessionId = undefined;
+    opts.extraDirs = [];
+    opts.writableDirs = [];
+    opts.permissionMode = 'ask';
+    if (job.owner && !channelGroup && readBotProjectMode(normalizeBotToolCapabilities(rawCapabilities))) {
+      const sessionId = opts.id;
+      job.project ??= (async () => {
+        const dirs = await deps.listLinkedProjectDirs?.({ botId: row.botId }) ?? [];
+        const selected = dirs.filter(dir => job.text.split(/[\s,，。:：、/\x60"“”]+/u).includes(path.basename(dir)));
+        if (selected.length !== 1) return;
+        job.check();
+        if (!deps.createFeishuJobWorkspace) throw new Error('IM_JOB_WORKSPACE_UNAVAILABLE');
+        return deps.createFeishuJobWorkspace(sessionId, selected[0]!, job.check);
+      })();
+      const dir = await job.project;
+      job.check();
+      if (dir) {
+        opts.workingDir = dir;
+        opts.projectDir = dir;
+        opts.workspaceKind = 'project';
+      }
+    }
+  }
+  if (pluginImGuest || channelGroup || job) {
     delete opts.userPrompt;
     delete opts.makerMemoryProjectDir;
     delete opts.hostSkills;
@@ -659,7 +687,7 @@ export async function hydrateBotProfileRuntime(
     coreMemorySummary?: string;
   } | null = null;
   const channelMemory = channelGroup?.allowGuestMemory === true && rawCapabilities.memory !== false;
-  if ((channelMemory || (!channelGroup && !pluginImGuest)) && deps.readProfileFolder && !opts.remoteHostId) {
+  if (!job && (channelMemory || (!channelGroup && !pluginImGuest)) && deps.readProfileFolder && !opts.remoteHostId) {
     folderPrompt = await Promise.resolve(deps.readProfileFolder({ botId: row.botId }))
       .catch(() => null);
   }

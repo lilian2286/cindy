@@ -114,6 +114,7 @@ export interface IMUnsupportedEntry {
 }
 
 export interface IMMessageEvent {
+  feishuRequest?: import('./feishu/groupDispatch.js').GroupRequest;
   assertCurrent?(): void;
   delivery?: {
     isCancelled?(): boolean;

@@ -209,6 +209,7 @@ import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
 import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
 import { createHistoryRemoteDeps } from '../mcp-integrations/historyDevices.js';
+import { createWorkerWorktree, resolveWorkerWorktreeSource } from '../maker-ipc/orcaWorkerWorktreeCore.js';
 import { WorktreeManager, WorktreePool } from '../worktree/index.js';
 import { getReadyBinaryPath, getCachedBinaryStatus } from '../agent-binaries/index.js';
 import {
@@ -2252,6 +2253,13 @@ export function getMaker(): Maker {
       readPluginImGroupPolicy,
       readGroupBotSettings: ({ groupId, botId }) =>
         readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
+      createFeishuJobWorkspace: async (sessionId, directory, check) => {
+        const source = await resolveWorkerWorktreeSource(directory);
+        check();
+        const dir = await createWorkerWorktree(sessionId, directory, source);
+        await WorktreeManager.awaitBackgroundCheckout(sessionId);
+        return dir;
+      },
       listLinkedProjectDirs: async ({ botId }) => {
         const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
         const dirs: string[] = [];

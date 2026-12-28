@@ -90,6 +90,7 @@ vi.doMock('../outbound.js', () => ({
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,
   replyText: mocks.replyText,
+  replyToRequest: vi.fn(async () => 'om_sent'),
   openThread: mocks.openThread,
   resolveReplyMessage: mocks.resolveReplyMessage,
   pushReplyAnchor: mocks.pushReplyAnchor,
@@ -108,6 +109,7 @@ vi.doMock('../ownerGuard.js', () => ({
 
 vi.doMock('../storage.js', () => ({
   readOwnerOpenId: mocks.readOwnerOpenId,
+  cardBindingGeneration: () => 'test-binding',
 }));
 
 vi.doMock('../moduleScope.js', async (importOriginal) => ({
@@ -206,6 +208,49 @@ afterAll(() => {
 });
 
 describe('feishu group inbound gate', () => {
+  it('persists two equal mentions in arrival order before an asynchronous quote lookup and ignores redelivery', async () => {
+    const records = new Map<string, string>();
+    const scope = createFeishuScope({ host: { secrets: {
+      readResult: (key: string) => records.has(key) ? { kind: 'value', value: records.get(key) } : { kind: 'missing' },
+      write: (key: string, value: string) => !!records.set(key, value),
+    } } as never, guests: true });
+    await runInScope(scope, async () => {
+      const stop = wsClient.enableGroupDispatch(() => 'bot', () => 'member');
+      try {
+        await connect();
+        let resume!: () => void;
+        const quote = new Promise<null>(resolve => { resume = () => resolve(null); });
+        mocks.resolveReplyMessage.mockImplementationOnce(() => quote);
+        const ready: string[] = [];
+        const ran: string[] = [];
+        feishuEvents.on('message', e => {
+          ready.push(e.messageId);
+          e.feishuRequest!.handle(() => { ran.push(e.messageId); });
+        });
+        const receive = mocks.eventHandlers['im.message.receive_v1']!;
+        const one = groupMessage({ messageId: 'om_one', sender: STRANGER, parentId: 'om_p' });
+        const two = groupMessage({ messageId: 'om_two', sender: STRANGER });
+        await receive(one);
+        await receive(two);
+        await receive(two);
+        await vi.waitFor(() => expect(ready).toEqual(['om_two']));
+        expect(ran).toEqual([]);
+        const rows = JSON.parse([...records.values()][0]!).entries;
+        expect(rows.map((r: { origin: { message: string } }) => r.origin.message)).toEqual(['om_one', 'om_two']);
+        expect(rows[0].id).not.toEqual(rows[1].id);
+        expect(rows[0].origin).toMatchObject({ sender: STRANGER, chat: 'oc_chat1', thread: '', app: credentials.appId });
+        resume();
+        await vi.waitFor(() => expect(ran).toEqual(['om_one', 'om_two']));
+        await receive(one);
+        expect(ready).toEqual(['om_two', 'om_one']);
+        expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
+      } finally {
+        stop();
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+      }
+    });
+  });
+
   it('drops group messages that do not mention the bot', async () => {
     await connect();
     const events = collectEvents();

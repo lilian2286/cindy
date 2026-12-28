@@ -1,4 +1,5 @@
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
+import { isFeishuWorkerRequest } from '../feishu/dispatchIntent.js';
 import { parseFeishuMessageEventEffort } from '../feishu/messageEffort.js';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
@@ -111,6 +112,7 @@ export function createMessageHandler(
       if (event.speaker.isOwner === true) {
         options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {
+        if (event.feishuRequest) return event.feishuRequest.reply(text);
         await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
       }))) {
         log.info(
@@ -159,6 +161,7 @@ export function createMessageHandler(
         `dropped (in /ctr) sender=...${event.senderId.slice(-8)} bot=...${event.contextId.slice(-8)}`,
       );
       try {
+        if (event.feishuRequest) return event.feishuRequest.reply(ui.agent.controlInProgress);
         await im.sendMarkdownText(event.senderId, ui.agent.controlInProgress, {
           threadTs: event.scopeKey,
         });
@@ -170,7 +173,12 @@ export function createMessageHandler(
     }
 
     if (pureTextCommandInput && (isStopCommand(event.text) ||
-      (event.delivery && event.text.trim().toLowerCase() === '/stop'))) {
+      ((event.delivery || event.feishuRequest) && event.text.trim().toLowerCase() === '/stop'))) {
+      if (event.feishuRequest) {
+        const parent = (event.raw as { message?: { parent_id?: string } })?.message?.parent_id;
+        const count = event.feishuRequest.cancelEarlier(parent);
+        if (count || parent) return event.feishuRequest.reply(count ? ui.agent.stopDone(count) : ui.agent.stopIdle);
+      }
       let reply: string;
       let droppedExternal = 0;
       let cancellationError: string | undefined;
@@ -198,6 +206,7 @@ export function createMessageHandler(
         log.error(`stopActiveTurn threw: ${msg}`);
         reply = ui.agent.sendInternalError(msg);
       }
+      if (event.feishuRequest) return event.feishuRequest.reply(reply);
       if (cancellationError !== undefined) reply += `\n\n${ui.agent.sendInternalError(cancellationError)}`;
       const openerConsumed = event.groupContextLane
         ? await consumeOpenerWithText(event.senderId, reply)
@@ -217,6 +226,7 @@ export function createMessageHandler(
     }
 
     if (pureTextCommandInput && looksLikeSlashCommand(event.text)) {
+      event.feishuRequest?.start('command', false);
       const consumeCard = event.groupContextLane
         ? richIm?.consumePendingOpenerCard?.bind(richIm)
         : undefined;
@@ -298,6 +308,7 @@ export function createMessageHandler(
       if (!effort.text || looksLikeSlashCommand(effort.text) || isStopCommand(effort.text)) {
         event.assertCurrent?.();
         const notice = '请在推理档位后加上问题正文，例如「/high 整理项目规则」。本次没有更改任何设置。';
+        if (event.feishuRequest) return event.feishuRequest.reply(notice);
         if (!await consumeOpenerWithText(event.senderId, notice)) {
           await im.sendText(event.senderId, notice, { threadTs: event.scopeKey });
         }
@@ -313,6 +324,7 @@ export function createMessageHandler(
 
     if (!hasContent && !event.invoked && !event.replyContext && event.unsupported.length > 0) {
       const notice = ui.agent.unsupportedOnly(event.unsupported);
+      if (event.feishuRequest) return event.feishuRequest.reply(notice);
       const openerConsumed = event.groupContextLane
         ? await consumeOpenerWithText(event.senderId, notice)
         : false;
@@ -345,7 +357,7 @@ export function createMessageHandler(
         log.warn(`unsupportedNotice send failed (non-fatal): ${msg}`);
       }
     };
-    if (!event.delivery) await notifyUnsupported();
+    if (!event.delivery && !event.feishuRequest) await notifyUnsupported();
 
     if (channel !== 'imessage' && channel !== 'feishu' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
@@ -396,7 +408,7 @@ export function createMessageHandler(
     if (adapter.prepareAgentTurnText) {
       handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
-        if (!notificationSessionId && !event.delivery) {
+        if (!notificationSessionId && !event.delivery && !event.feishuRequest) {
           event.assertCurrent?.();
           prePersisted =
             (await turnRunner.persistInboundUserMessageEarly?.({
@@ -549,6 +561,20 @@ export function createMessageHandler(
           }));
         },
       };
+      if (event.feishuRequest) {
+        const request = event.feishuRequest;
+        const worker = !notificationSessionId && channelToolScope?.channel === 'feishu'
+          && channelToolScope.chatKind === 'group' && channelToolScope.companion && isFeishuWorkerRequest(event);
+        const dispatch = await turnRunner.dispatchAgentTurn({
+          ...turnArgs, queueMode: 'external', feishuRequest: request, feishuWorker: !!worker,
+          beforeProviderStart: async () => { event.assertCurrent?.(); },
+        });
+        if (dispatch.kind === 'accepted') request.watch(dispatch.terminal, dispatch.cancel);
+        else if (dispatch.kind === 'busy') request.defer();
+        else request.reject(dispatch.reason === 'IM_MESSAGE_EFFORT_UNAVAILABLE' ? dispatch.notice :
+          '本次请求未派发，会话准备失败。请重新 @ 机器人发送这条消息。');
+        return;
+      }
       if (event.delivery) {
         event.delivery.awaitPersistence();
         const dispatch = await turnRunner.dispatchAgentTurn({
@@ -578,6 +604,7 @@ export function createMessageHandler(
         await turnRunner.runAgentTurn(turnArgs);
       }
     } catch (err) {
+      if (event.feishuRequest) return event.feishuRequest.reject();
       if (event.delivery?.isCancelled?.()) return;
       try { event.assertCurrent?.(); }
       catch {
@@ -629,8 +656,16 @@ export function createMessageHandler(
         return undefined;
       });
       if (answer) {
+        if (event.feishuRequest) return event.feishuRequest.handle(async () => { await answer(); }, true);
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));
+      }
+      if (event.feishuRequest) {
+        const stop = isCommandAuthorized(event) && !event.attachments.length && !event.unsupported.length
+          && (isStopCommand(event.text) || event.text.trim().toLowerCase() === '/stop');
+        const execute = () => runInImAccountGeneration(accountGeneration, () => processOne(im, event, accountGeneration));
+        return event.feishuRequest.handle(() => turnRunner.withInputAttempt
+          ? turnRunner.withInputAttempt(execute) : execute(), stop);
       }
       const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();

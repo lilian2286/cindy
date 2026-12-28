@@ -21,7 +21,8 @@ import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
 import { readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
-import type { ChannelIM } from '@cindy/im';
+import { createGroupDispatch, type ChannelIM, type IMMessageEvent } from '@cindy/im';
+import { createMessageHandler } from '../messageHandler';
 
 const mocks = vi.hoisted(() => ({
   noteSharedChannelSession: vi.fn(),
@@ -1199,7 +1200,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
     const create = vi.mocked(maker.createSession);
     const original = create.getMockImplementation()!;
     const close = vi.fn(async (current: Session) => {
-      if (harnesses.get(id)?.session === current) harnesses.delete(id);
+      if (harnesses.get(current.id)?.session === current) harnesses.delete(current.id);
       return 'closed';
     });
     Object.assign(maker, { closeSessionIfCurrent: close });
@@ -1207,6 +1208,8 @@ describe('turnRunner: connection handed to a companion bot', () => {
       limit: async () => [{ ...botRows.get(id), status: 'active', agentKind: 'codex', workingDir: '/tmp/wd' }],
     }) }) }));
     create.mockImplementation(async options => {
+      const id = options.id!;
+      const routeKey = id.slice('lane:'.length);
       const existing = harnesses.get(id)?.session;
       const session = await original(options);
       if (session === existing) return session;
@@ -1257,6 +1260,173 @@ describe('turnRunner: connection handed to a companion bot', () => {
     }
     return { send, inputFor, bound, id, close, policy, callApi };
   }
+
+  function managedGroup() {
+    const { inputFor, policy } = groupReaderFixture(['/work/client']);
+    const log: string[] = [];
+    const deliveries: string[] = [];
+    const active = new Map<string, SessionHarness>();
+    const access = new Map<string, string | undefined>();
+    const sessions = new Map<string, string>();
+    let failMember = '';
+    let mainPeak = 0;
+    let workerPeak = 0;
+    let generation = 0;
+    const adapter: ImChannelAdapter = {
+      ...fakeAdapter, channel: 'feishu',
+      channelToolScopeFor(event) {
+        const scope = inputFor(event.speaker!.id, event.text).channelToolScope!;
+        return { ...scope, triggerMessageId: event.messageId, laneUserId: event.senderId,
+          chatId: event.chatId, threadId: event.senderId.split('/')[2] ?? '',
+          assertCurrent: event.assertCurrent } as typeof scope;
+      },
+    };
+    runner = createTurnRunner(adapter, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    const maker = getMaker();
+    const create = vi.mocked(maker.createSession);
+    const original = create.getMockImplementation()!;
+    create.mockImplementation(async opts => {
+      const id = opts.id!;
+      const settings = readChannelGroupPolicy('bot-mimi', id, id.slice(5));
+      if (settings?.senderId === failMember) {
+        log.push('failed');
+        throw new Error('private startup details');
+      }
+      const session = await original(opts);
+      const h = harnesses.get(id)!;
+      h.send.mockImplementation(async (message, opts) => {
+        opts!.onTurnReserved?.(++generation);
+        await opts!.beforeProviderStart!();
+        await opts!.onAccepted!();
+        const label = String(message.content).trim().slice(-1);
+        log.push('start ' + label);
+        active.set(label, h);
+        access.set(label, settings?.senderId);
+        sessions.set(label, id);
+        const workers = [...active.values()].filter(v => v.session.id.includes('feishu-job:')).length;
+        workerPeak = Math.max(workerPeak, workers);
+        mainPeak = Math.max(mainPeak, active.size - workers);
+        return { accepted: true };
+      });
+      return session;
+    });
+    let receive!: (event: IMMessageEvent) => void;
+    createMessageHandler(adapter, {} as never, runner)({
+      ...adapter.im, onMessage(fn) { receive = fn; return () => {}; },
+    });
+    const stored = new Map<string, string>();
+    const queue = createGroupDispatch<string>({
+      prefix: 'test', current: () => true, identity: () => binding, authority: () => JSON.stringify(policy),
+      secrets: {
+        isAvailable: () => true,
+        write: (key, data) => !!stored.set(key, data), remove: key => stored.delete(key),
+        read: key => stored.get(key) ?? null,
+        readResult: key => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      },
+      warn: vi.fn(),
+      async prepare(origin, text, request) {
+        receive({ channelName: 'feishu', senderId: 'g/' + origin.chat + '/' + origin.thread,
+          contextId: origin.app, invoked: true, text, attachments: [], unsupported: [], chatId: origin.chat,
+          messageId: origin.message, speaker: { id: origin.sender, isOwner: origin.sender === 'ou_owner', name: '' },
+          raw: { message: { message_type: 'text', content: JSON.stringify({ text }) } },
+          feishuRequest: request, assertCurrent: request.check });
+        return true;
+      },
+      async reply(origin, text, uuid, check) {
+        check();
+        deliveries.push([origin.chat, origin.thread, origin.message, text].join('/'));
+        return uuid;
+      },
+    });
+    const submit = (label: string, text: string, sender = 'ou_member', chat = 'oc_team', thread = 'omt_topic') =>
+      queue.submit({ app: 'cli_demo', service: 'feishu', sender, chat, thread, message: 'om_' + label }, text);
+    const done = (label: string) => {
+      const h = active.get(label)!;
+      active.delete(label);
+      log.push('done ' + label);
+      h.emit({ type: 'text', data: { text: 'answer ' + label, isFinal: true } } as AgentEvent);
+      h.emit({ type: 'done', data: {} } as AgentEvent);
+    };
+    return { queue, submit, done, active, deliveries, access, sessions, log, policy,
+      fail: (sender: string) => { failMember = sender; }, peaks: () => [workerPeak, mainPeak] };
+  }
+
+  it('overlaps two real worker lanes, answers short input first and serializes the main lane', async () => {
+    const f = managedGroup();
+    try {
+      const first = f.submit('A', '写代码实现功能 A');
+      expect(f.submit('A', '写代码实现功能 A')).toBe(first);
+      expect(f.submit('B', '深入排查故障 B', 'ou_second')).not.toBe(first);
+      f.submit('C', '进度如何 C');
+      f.submit('D', '如何写代码 D');
+      await vi.waitFor(() => expect(f.log).toEqual(['start A', 'start B', 'start C']));
+      expect(f.access).toEqual(new Map([['A', 'ou_member'], ['B', 'ou_second'], ['C', 'ou_member']]));
+      expect(new Set(f.sessions.values()).size).toBe(3);
+      f.done('C');
+      await vi.waitFor(() => expect(f.active.has('D')).toBe(true));
+      expect(f.deliveries).toEqual(['oc_team/omt_topic/om_C/answer C']);
+      expect(f.peaks()).toEqual([2, 1]);
+      f.active.get('D')!.emit({ type: 'done', data: {}, sessionTurnGeneration: 3 });
+      f.active.get('D')!.emit({ type: 'text', data: { text: 'unrelated' }, turnOrigin: { kind: 'scheduler' } });
+      f.done('B');
+      f.done('A');
+      f.done('D');
+      await vi.waitFor(() => expect(f.deliveries).toEqual(['C', 'B', 'A', 'D'].map(x => 'oc_team/omt_topic/om_' + x + '/answer ' + x)));
+      expect(f.sessions.get('C')).toBe(f.sessions.get('D'));
+      expect(f.submit('A', '写代码实现功能 A')).toBe(first);
+      expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    } finally { f.queue.close(); }
+  });
+
+  it('isolates other groups, topics and revoked queued inputs', async () => {
+    const f = managedGroup();
+    try {
+      f.submit('A', '短问 A');
+      f.submit('B', '短问 B', 'ou_second');
+      f.submit('C', '短问 C', 'ou_other', 'oc_other');
+      f.submit('D', '短问 D', 'ou_second', 'oc_team', 'omt_other');
+      await vi.waitFor(() => expect([...f.active.keys()].sort()).toEqual(['A', 'C', 'D']));
+      f.done('C');
+      f.done('D');
+      await vi.waitFor(() => expect(f.deliveries).toHaveLength(2));
+      expect(f.deliveries).toContain('oc_other/omt_topic/om_C/answer C');
+      expect(f.deliveries).toContain('oc_team/omt_other/om_D/answer D');
+      f.policy.guestProjects = undefined;
+      f.done('A');
+      await vi.waitFor(() => expect(f.deliveries).toHaveLength(4));
+      expect(f.deliveries.slice(-2).every(value => value.includes('群设置已变更'))).toBe(true);
+      expect(f.log).not.toContain('start B');
+    } finally { f.queue.close(); }
+  });
+
+  it('pins an intervening task receipt and a failed member switch to their own parents and continues', async () => {
+    const f = managedGroup();
+    try {
+      f.fail('ou_other');
+      f.submit('W', '运行测试 W', 'ou_owner');
+      f.submit('1', '第一个问题 1', 'ou_owner');
+      f.submit('2', '第二个问题 2', 'ou_other');
+      f.submit('3', '第三个问题 3', 'ou_third');
+      await vi.waitFor(() => expect(f.log).toEqual(['start W', 'start 1']));
+      runner.attachSessionOutput(f.active.get('1')!.session, 'g/oc_team/omt_topic', {
+        attached: false, companionChannel: true,
+      }, 'other-task');
+      f.done('W');
+      await vi.waitFor(() => expect(f.deliveries).toEqual(['oc_team/omt_topic/om_W/answer W']));
+      f.done('1');
+      await vi.waitFor(() => expect(f.active.has('3'), JSON.stringify(f.deliveries)).toBe(true));
+      expect(f.log).toEqual(['start W', 'start 1', 'done W', 'done 1', 'failed', 'start 3']);
+      expect(f.access.get('3')).toBe('ou_third');
+      f.done('3');
+      await vi.waitFor(() => expect(f.deliveries).toEqual([
+        'oc_team/omt_topic/om_W/answer W', 'oc_team/omt_topic/om_1/answer 1',
+        'oc_team/omt_topic/om_2/本次请求未派发，会话准备失败。请重新 @ 机器人发送这条消息。',
+        'oc_team/omt_topic/om_3/answer 3',
+      ]));
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    } finally { f.queue.close(); }
+  });
 
   it('rechecks a queued member request before preparing a runtime and dispatches the following valid request', async () => {
     const { id, inputFor, policy, callApi } = groupReaderFixture(['/work/client']);

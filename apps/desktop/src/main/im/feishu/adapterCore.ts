@@ -10,6 +10,7 @@ import { imChannelNoteDirectSourceFromEvent } from '../shared/channelNote';
 import { receivedHistoryScope } from '../shared/receivedImageHistory';
 import type { FeishuToolScope } from '../shared/channelToolScope';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
+import { isFeishuWorkerRequest } from './dispatchIntent.js';
 import { readImDefaults } from '../shared/runtimePorts';
 import { createLogger } from '../../logger';
 import {
@@ -469,7 +470,7 @@ export function buildFeishuAdapterCore(
         const requestText = event.text === FEISHU_MERGE_FORWARD_PLACEHOLDER ? '' : event.text;
         replyPrefix = buildFeishuReplyContextBlock(safeReply, requestText);
       }
-      if (!lane) return replyPrefix ? {
+      if (!lane || (event.feishuRequest && isCompanion() && isFeishuWorkerRequest(event))) return replyPrefix ? {
         agentText: `${replyPrefix}${event.text}`,
         contextSnapshot: captureImContext({ replyPrefix, replyMessageCount: 1 }),
         replyContext: safeReply,

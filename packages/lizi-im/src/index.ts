@@ -1,5 +1,6 @@
 export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
+export { createGroupDispatch } from './feishu/groupDispatch.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';
 export { UnsupportedInboundMediaError } from './inboundKind.js';
 export {

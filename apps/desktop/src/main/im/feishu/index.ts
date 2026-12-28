@@ -45,7 +45,11 @@ export function wireFeishuOrchestrator(
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     },
   );
+  const stopDispatch = feishuIm.enableGroupDispatch?.(() => JSON.stringify([
+    options.connectionId, typeof options.companionBotId === 'function'
+      ? options.companionBotId() : options.companionBotId,
+  ]), resolveGroupPolicy);
   const detach = attachPersonalCards(feishuIm, options.instanceKey, options.companionBotId,
     id => orchestrator.turnRunner.scheduledOutputTarget?.(id));
-  return { ...orchestrator, unregister() { detach(); orchestrator.unregister(); } };
+  return { ...orchestrator, unregister() { stopDispatch?.(); detach(); orchestrator.unregister(); } };
 }

@@ -131,6 +131,23 @@ describe('feishu outbound lane routing', () => {
     rebindFresh();
   });
 
+  it('addresses a request by its immutable message, thread and UUID and never falls back to the current anchor', async () => {
+    const source = { app: creds.appId, service: creds.service, message: 'om_first', thread: 'omt_r1',
+      sender: 'ou_member', chat: 'oc_team' };
+    const check = vi.fn();
+    outbound.pushReplyAnchor('g/oc_team/omt_r1', 'om_second');
+    await expect(outbound.replyToRequest(source, 'result', 'dedup', check)).resolves.toBe('om_replied');
+    expect(larkMocks.reply).toHaveBeenCalledWith({ path: { message_id: 'om_first' },
+      data: { content: JSON.stringify({ text: 'result' }), msg_type: 'text', reply_in_thread: true, uuid: 'dedup' } });
+    expect(check).toHaveBeenCalledTimes(2);
+    larkMocks.reply.mockRejectedValueOnce(new Error('missing anchor'));
+    await expect(outbound.replyToRequest(source, 'result', 'dedup', check)).rejects.toThrow('missing anchor');
+    rebindFresh(otherCreds);
+    await expect(outbound.replyToRequest(source, 'result', 'dedup', check)).rejects.toThrow('IM_REQUEST_ACCOUNT_CHANGED');
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'keeps streamed and final cards on their creating connection (caller connected=%s)',
     async (callerConnected) => {

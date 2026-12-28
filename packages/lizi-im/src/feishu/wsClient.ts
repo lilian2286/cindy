@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { createGroupDispatch, type GroupRequest } from './groupDispatch.js';
 import type * as Lark from '@larksuiteoapi/node-sdk';
 import { getFeishuSdk, loadFeishuSdk } from './sdk.js';
 import { ConnectionRetry } from '../connectionRetry.js';
@@ -13,7 +15,7 @@ import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
-import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
+import { bindScope, getHost, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
@@ -33,6 +35,8 @@ function createWsState() {
     botOpenIdRetry: new ConnectionRetry(),
     retryStart: null as (() => void) | null,
     acceptingInbound: false,
+    dispatchConfig: undefined as { binding(): string; policy(chat: string): unknown } | undefined,
+    dispatch: undefined as ReturnType<typeof createGroupDispatch<RawMessageEvent>> | undefined,
     lifecycleGeneration: 0,
     conflictTransitionGeneration: null as number | null,
     lifecycleAnnouncementEnabled: true,
@@ -186,6 +190,7 @@ export function emitRendererStatus(): void {
 
 function setStatus(status: FeishuConnectionStatus, error?: string): void {
   S().currentStatus = status;
+  if (status === 'connected') resumeDispatch();
   S().currentError = error;
   emitRendererStatus();
   feishuEvents.emit('imStatus', toImStatus(status, error));
@@ -523,6 +528,7 @@ export async function start(
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          if (msg.startsWith('IM_REQUEST_')) throw new Error('IM_REQUEST_NOT_PERSISTED');
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
         }
       });
@@ -684,6 +690,8 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     );
   }
   S().acceptingInbound = false;
+  S().dispatch?.close();
+  S().dispatch = undefined;
   S().lifecycleGeneration += 1;
   log.info(
     `[feishu/wsClient] stop requested reason=${opts.reason ?? 'unspecified'} status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'} keepStatus=${opts.keepStatus ? 'yes' : 'no'} announceOffline=${opts.announceOffline === false ? 'no' : 'yes'} offlineTimeoutMs=${opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS}`,
@@ -797,7 +805,7 @@ async function announceLifecycle(phase: 'online' | 'offline'): Promise<void> {
 }
 
 interface RawMessageEvent {
-  sender?: { sender_id?: { open_id?: string } };
+  sender?: { sender_type?: string; sender_id?: { open_id?: string } };
   message?: {
     message_id?: string;
     root_id?: string;
@@ -813,6 +821,60 @@ interface RawMessageEvent {
       id?: { open_id?: string };
       name?: string;
     }>;
+  };
+}
+
+function currentDispatch() {
+  const state = S();
+  const { currentBotAppId: app, currentService: service, lifecycleGeneration: gen, dispatchConfig: config } = state;
+  if (!app || !service || !config || !isActiveConnection(gen, app)) return;
+  if (state.dispatch) return state.dispatch;
+  const { secrets, accountScope } = getHost();
+  const account = accountScope?.capture();
+  const scope = getScope();
+  const hash = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  if (!storage.cardBindingGeneration(true)) throw new Error('IM_REQUEST_BINDING_UNAVAILABLE');
+  state.dispatch = createGroupDispatch<RawMessageEvent>({
+    secrets,
+    prefix: hash(scope.secretKeyPrefix, app, service) + '_',
+    current: () => state.dispatchConfig === config && isActiveConnection(gen, app) &&
+      (!accountScope || (account != null && accountScope.isCurrent(account))),
+    identity: ({ sender }) => {
+      const binding = storage.cardBindingGeneration(false);
+      return binding && hash(app, service, binding, config.binding(), ownerGuard.firstAllowed(), ownerGuard.check(sender));
+    },
+    authority: ({ chat, sender }) => ownerGuard.check(sender) || scope.guestsFor(chat, sender)
+      ? hash(config.policy(chat)) : null,
+    prepare: async (origin, data, request) => !!await processClaimedMessage(app, service, gen, data, {
+      messageId: origin.message, chatId: origin.chat, senderOpenId: origin.sender, isGroup: true,
+      mentionedBot: true, request,
+    }),
+    reply: outbound.replyToRequest,
+    warn: reason => getLog().warn('[feishu/wsClient] ' + reason),
+  });
+  return state.dispatch;
+}
+
+function resumeDispatch() {
+  if (!S().dispatchConfig) return;
+  queueMicrotask(() => {
+    try { currentDispatch()?.recover(); }
+    catch { getLog().warn('[feishu/wsClient] IM_REQUEST_RECOVERY_PENDING'); }
+  });
+}
+
+export function enableGroupDispatch(binding: () => string, policy: (chat: string) => unknown) {
+  const state = S();
+  state.dispatch?.close();
+  state.dispatch = undefined;
+  const config = { binding, policy };
+  state.dispatchConfig = config;
+  if (state.currentStatus === 'connected') resumeDispatch();
+  return () => {
+    if (state.dispatchConfig !== config) return;
+    state.dispatch?.close();
+    state.dispatch = undefined;
+    state.dispatchConfig = undefined;
   };
 }
 
@@ -878,6 +940,23 @@ async function handleIncomingMessage(
   const chatId = data.message.chat_id;
   if (!senderOpenId || !messageId || !chatId) return;
 
+  const mentionedBot = isGroup && mentionsSelf(data.message.mentions, S().botOpenId);
+  if (isGroup && data.sender.sender_type === 'app') return;
+  if (mentionedBot && S().dispatchConfig &&
+      (ownerGuard.check(senderOpenId) || getScope().guestsFor(chatId, senderOpenId))) {
+    const { thread_id, parent_id, root_id, create_time, message_type, content, mentions } = data.message;
+    if (!isFeishuMessageId(messageId) || (thread_id && !isFeishuTopicId(thread_id))) return;
+    const dispatch = currentDispatch();
+    if (!dispatch) throw new Error('IM_REQUEST_NOT_READY');
+    dispatch.submit({ app: botAppId, service, chat: chatId, thread: thread_id ?? '', message: messageId, sender: senderOpenId }, {
+      sender: { sender_id: { open_id: senderOpenId } },
+      message: { message_id: messageId, chat_id: chatId, chat_type: 'group', thread_id, root_id, parent_id,
+        create_time, message_type, content, mentions: mentions?.map(({ key, name, id }) => ({
+          key, name, id: { open_id: id?.open_id },
+        })) },
+    });
+    return;
+  }
   if (!claimInboundMessage(botAppId, messageId)) {
     log.info(
       `[feishu/wsClient] drop duplicate inbound message ...${messageId.slice(-8)} ` +
@@ -888,7 +967,6 @@ async function handleIncomingMessage(
 
   S().inboundInFlight.set(`${botAppId}:${messageId}`, { generation });
   const { thread_id: threadId, root_id: rootId, parent_id: parentId, message_type: messageType = '' } = data.message;
-  const mentionedBot = isGroup && mentionsSelf(data.message.mentions, S().botOpenId);
   let dispatched = false;
   try {
     dispatched = (await processClaimedMessage(botAppId, service, generation, data, {
@@ -925,6 +1003,7 @@ async function processClaimedMessage(
     isGroup: boolean;
     senderOpenId: string;
     mentionedBot: boolean;
+    request?: GroupRequest;
   },
 ): Promise<true | undefined> {
   const log = getLog();
@@ -960,7 +1039,7 @@ async function processClaimedMessage(
     }
 
     const createTime = data.message?.create_time;
-    if (createTime) {
+    if (createTime && !base.request) {
       const paired = await coordinateDualDelivery({
         appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent,
         messageId, threadId: incomingThreadId ?? '',
@@ -1078,15 +1157,17 @@ async function processClaimedMessage(
     const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
     if (commit && !commit()) return;
     laneUserId = encodeLaneUserId(chatId, incomingThreadId ?? null);
-    if (incomingThreadId) {
+    if (!base.request && incomingThreadId) {
       const rootId = data.message?.root_id || (!parentMessageId ? messageId : undefined);
       outbound.pushReplyAnchor(laneUserId, messageId, isFeishuMessageId(rootId) ? rootId : undefined);
-    } else {
+    } else if (!base.request) {
       outbound.pushReplyAnchor(laneUserId, messageId);
     }
   }
 
+  base.request?.check();
   feishuEvents.emit('message', {
+    ...(base.request ? { feishuRequest: base.request, assertCurrent: base.request.check } : {}),
     channelName: 'feishu',
     invoked: isGroup ? mentionedBot : false,
     ...(isGroup && !mentionedBot ? { ambient: true as const } : {}),

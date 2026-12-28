@@ -1077,6 +1077,24 @@ export function sendDirectText(userId: string, text: string): Promise<{ messageI
   return createMessage({ kind: 'open_id', id: userId }, 'text', JSON.stringify({ text }));
 }
 
+export async function replyToRequest(
+  origin: import('./groupDispatch.js').GroupOrigin, text: string, uuid: string, check: () => void,
+): Promise<string> {
+  check();
+  const account = getBoundCreds();
+  if (!account || account.appId !== origin.app || account.service !== origin.service) throw new Error('IM_REQUEST_ACCOUNT_CHANGED');
+  const res = await ensureClient().im.v1.message.reply({
+    path: { message_id: origin.message },
+    data: { content: JSON.stringify({ text }), msg_type: 'text', uuid,
+      ...(origin.thread ? { reply_in_thread: true } : {}) },
+  });
+  check();
+  if (res.code || !res.data?.message_id || (res.data.chat_id && res.data.chat_id !== origin.chat)
+    || (origin.thread && res.data.thread_id && res.data.thread_id !== origin.thread))
+    throw new Error('IM_REQUEST_REPLY_FAILED');
+  return res.data.message_id;
+}
+
 export async function replyText(
   replyToMessageId: string,
   text: string,

@@ -14,6 +14,7 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, BOT_PLAN_WORKDIR_UNAVAILABLE_MARKER, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { feishuJobRoute } from '../im/shared/imBotBindingRoute.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 
 export interface BotWorkspaceRuntimeDeps {
@@ -95,7 +96,7 @@ export async function prepareBotWorkspaceRuntime(
 
   const ownerUserDataPath = deps.ownerUserDataPath ?? ownerScopedUserDataPath;
   const routeKey = link[0]?.routeKey;
-  if (link[0]?.role === 'channel' && isPluginImGuestRouteKey(routeKey)) {
+  if (link[0]?.role === 'channel' && routeKey && (feishuJobRoute(routeKey) || isPluginImGuestRouteKey(routeKey))) {
     opts.workingDir = await ensureBotChatOnlyWorkspaceDir(ownerUserDataPath(), botId, routeKey);
     opts.workspaceKind = 'dialogue';
     opts.projectDir = undefined;

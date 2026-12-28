@@ -10,7 +10,7 @@ import { botProfiles, sessions } from '../../localDb/schema';
 import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry';
 import { broadcastSessionCreated, prepareBotSessionForImSend } from '../../maker-ipc/register';
 import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
-import type { ImCompanionRouteDeps, ImCompanionSessionResult } from './imBotBindingRoute';
+import { feishuJobRoute, type ImCompanionRouteDeps, type ImCompanionSessionResult } from './imBotBindingRoute';
 
 async function readProfileStatus(botId: string): Promise<string | null> {
   const [row] = await getDbClient()
@@ -60,6 +60,7 @@ export function createImCompanionRouteDeps(ownerBotId: string | ((chatId?: strin
         botId,
         routeKey: target.routeKey,
         title: target.title,
+        ...(feishuJobRoute(target.routeKey) ? { isolatedGuestWorkspace: true } : {}),
       });
       return lane.ok
         ? { ok: true, sessionId: lane.sessionId, created: lane.created }
