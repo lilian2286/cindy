@@ -18028,6 +18028,7 @@
           "rateLimitRetrying": "Rate limited. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "The model service is busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "The model service is busy. Retrying automatically…",
+          "feishuGuestReasoningStalled": "I stopped because this turn made no further progress. For Lark wiki searches or private memory updates, check that the tools are available in this chat. I can also review excerpts safe to share here.",
           "overloadFailed": "⚠️ The model service is busy — the upstream has no capacity right now. Resend this message here to try again, or switch to another model in Cindy. (Clicking “Retry” in the desktop app also continues the session, but the result won’t come back to this message.)"
         },
         "openAiReconnect": "Reconnect ChatGPT under Settings → Providers → OpenAI in Cindy, then send a message here to continue.",

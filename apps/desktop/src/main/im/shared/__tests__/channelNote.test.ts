@@ -2,10 +2,41 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildImChannelNote,
+  withFeishuGroupCapabilities,
   imChannelNoteDirectSourceFromEvent,
   imChannelNoteSourceFromEvent,
   imMessageOriginFor,
 } from '../channelNote';
+
+describe('withFeishuGroupCapabilities', () => {
+  const source = { chatKind: 'group', chatName: 'Team', senderId: 'ou_m', toolsHint: 'cindy_feishu_bot' } as const;
+  it.each([true, false])('uses the effective companion group scope with toolsDisabled=%s', toolsDisabled => {
+    const scoped = withFeishuGroupCapabilities(source, { companionId: 'bot', turn: { toolsDisabled } });
+    for (const channel of ['feishu', 'lark']) {
+      const note = buildImChannelNote(channel, scoped!);
+      expect(note).not.toContain('cindy_feishu_bot');
+      expect(note).toContain('知识库');
+      expect(note).toContain('私人长期记忆');
+      expect(note).toContain('ou_m');
+      expect(note).toContain('Team');
+      expect(note?.includes('纯聊天模式')).toBe(toolsDisabled);
+    }
+    expect(source.toolsHint).toBe('cindy_feishu_bot');
+  });
+
+  it('preserves direct, owner and ordinary authorized tool hints', () => {
+    const direct = { ...source, chatKind: 'direct' as const };
+    expect(withFeishuGroupCapabilities(direct)).toBe(direct);
+    expect(withFeishuGroupCapabilities(source)).toBe(source);
+    expect(withFeishuGroupCapabilities(source, { turn: { toolsDisabled: false } })).toBe(source);
+  });
+
+  it('supplies a boundary even if the sender note was omitted', () => {
+    const note = withFeishuGroupCapabilities(undefined, { companionId: 'bot', turn: { toolsDisabled: true } });
+    expect(note?.toolsHint).toContain('纯聊天模式');
+    expect(note?.chatKind).toBe('group');
+  });
+});
 
 describe('buildImChannelNote', () => {
   it('describes a direct message with its chat id', () => {

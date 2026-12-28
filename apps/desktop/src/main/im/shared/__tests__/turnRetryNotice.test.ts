@@ -19,6 +19,16 @@ import {
 } from '../turnRetryNotice';
 
 
+it('explains a stalled Feishu companion guest turn without changing other failures or private replies', () => {
+  const error = { reason: 'codex_reasoning_stalled', message: 'Please retry.' };
+  const notice = terminalErrorText(error, undefined, true);
+  expect(notice).toContain('飞书知识库');
+  expect(notice).toContain('私人记忆');
+  expect(notice).toContain('粘贴');
+  expect(terminalErrorText(error)).toBe('Please retry.');
+  expect(terminalErrorText({ reason: 'other', message: 'Other error' }, undefined, true)).toBe('Other error');
+});
+
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 

@@ -133,7 +133,7 @@ import {
 } from '../../maker-ipc/autoReviewUserIntent';
 import { bindingStore } from '../binding';
 import { buildImUserMessage } from './inboundMessage';
-import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
+import { buildImChannelNote, withFeishuGroupCapabilities, type ImChannelNoteSource } from './channelNote';
 import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
 import {
   beginInteractionRoute,
@@ -1875,6 +1875,7 @@ export function createTurnRunner(
     );
     turn.requesterIsOwner = effectiveRequesterIsOwner;
     turn.botContextId = botContextId;
+    const channelNote = withFeishuGroupCapabilities(args.channelNoteSource, groupRuntime);
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
@@ -1886,8 +1887,8 @@ export function createTurnRunner(
         args.agentText ?? text,
         [...attachments, ...(args.contextAttachments ?? [])],
         sharedSession,
-        args.channelNoteSource
-          ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, args.channelNoteSource)
+        channelNote
+          ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, channelNote)
           : null,
       ),
       rowId: row.id,
@@ -6268,6 +6269,7 @@ export function createTurnRunner(
       } catch {
       }
     }
+    const group = turn.overloadRetryItem?.groupRuntime;
     const msg = actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
@@ -6279,6 +6281,7 @@ export function createTurnRunner(
         surface: 'personal',
         supportsModelCommand: richIm !== null,
       } : undefined,
+      Boolean(group?.companionId && group.turn.subject.zone === 'external'),
     );
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {

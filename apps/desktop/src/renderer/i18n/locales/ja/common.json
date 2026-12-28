@@ -17906,6 +17906,7 @@
           "rateLimitRetrying": "リクエストがレート制限を受けました。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "モデルサービスが混雑しています。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
+          "feishuGuestReasoningStalled": "処理が進まないため停止しました。Lark の Wiki の検索や個人メモリの更新に必要なツールがこのチャットで利用できるか確認してください。ここで共有できる抜粋を貼り付けていただければ整理できます。",
           "overloadFailed": "⚠️ モデルサービスが混雑しています。上流に空き容量がありません。ここでこのメッセージを再送して再試行するか、Cindy で別のモデルに切り替えてください。（デスクトップ版で「再試行」を押してもタスクは続行できますが、結果はこのメッセージには戻りません。）"
         },
         "openAiReconnect": "Cindy の設定 → プロバイダー → OpenAI で ChatGPT に再接続し、このチャットにメッセージを送信してください。",

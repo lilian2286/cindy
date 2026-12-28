@@ -432,13 +432,17 @@ it.each(['chat', 'read-only-project'] as const)('enforces %s on the active Feish
       return { accepted: true } as SessionSendResult;
     });
   });
-  await runner.runAgentTurn({ ...input, channelToolScope: { ...scope, respondent: 'member' } });
+  await runner.runAgentTurn({ ...input, channelToolScope: { ...scope, respondent: 'member' },
+    channelNoteSource: { chatKind: 'group', toolsHint: 'cindy_feishu_bot' } });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({
     permissionMode: 'ask', makerMemoryEnabled: false, extraDirs: [], writableDirs: [],
     ...(guestPermission === 'read-only-project' ? { readOnlyTools: true, workingDir: projectDir } : {}),
   }));
   const h = harnesses.get(sessionIdFor('T1', userId))!;
   expect(h.send.mock.calls[0][1].toolsDisabled === true).toBe(guestPermission === 'chat');
+  const content = h.send.mock.calls[0][0].content;
+  expect(content).toContain(guestPermission === 'chat' ? '纯聊天模式' : 'cindy_feishu_bot');
+  if (guestPermission === 'chat') expect(content).not.toContain('cindy_feishu_bot');
   const ask = (toolName: string, args: Record<string, string>) =>
     listener({ kind: 'permission', requestId: toolName, toolName, input: args } as InteractionRequest);
   const safe = guestPermission === 'chat' ? 'deny' : 'allow';

@@ -1,3 +1,5 @@
+import { noteFeishuGroupRuntimeStarted } from '../../feishu/groupRuntime.js';
+import { DEFAULT_FEISHU_GROUP_BOT_POLICY } from '../../../../shared/botImConnection.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import { acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch, clearSessionRuntimeControlState,
@@ -1040,6 +1042,68 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(canSwitchAccount).not.toHaveBeenCalled();
     expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
     expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+  });
+
+  it('keeps the verified Feishu owner tool scope when the group default is read-only', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+    });
+    const userId = 'g/oc_team';
+    const readGroupPolicy = vi.fn(() => ({ ...DEFAULT_FEISHU_GROUP_BOT_POLICY, guestPermission: 'read-only-project' as const }));
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId, userMessageId: 'om_owner', text: '请列出可用的知识库',
+      attachments: [], requesterIsOwner: true,
+      channelNoteSource: { chatKind: 'group', senderIsOwner: true, toolsHint: 'cindy_feishu_bot' },
+      channelToolScope: {
+        channel: 'feishu', chatKind: 'group', chatId: 'oc_team', threadId: '',
+        botId: BOT_CONTEXT, laneUserId: userId, requesterIsOwner: true, triggerMessageId: 'om_owner',
+        companion: true, im: {} as never, respondent: 'owner', readGroupPolicy,
+      },
+    });
+    const h = harnesses.get('lane:im:feishu:777:g:oc_team')!;
+    expect(h.send).toHaveBeenCalledOnce();
+    const [message, options] = h.send.mock.calls[0]!;
+    expect(message.content).toContain('cindy_feishu_bot');
+    expect(message.content).not.toContain('私人长期记忆');
+    expect(options?.toolsDisabled).not.toBe(true);
+    expect(readGroupPolicy).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: null } as AgentEvent);
+  });
+
+  it('limits the channel hint and reports a stalled guest turn without retrying the wiki request', async () => {
+    const create = vi.mocked(getMaker().createSession);
+    const original = create.getMockImplementation()!;
+    create.mockImplementationOnce(async options => {
+      const session = await original(options);
+      noteFeishuGroupRuntimeStarted(session.id);
+      return session;
+    });
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+    });
+    const userId = 'g/oc_team';
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId, userMessageId: 'om_wiki', text: '请从知识库挑选内容加入记忆',
+      attachments: [], requesterIsOwner: false,
+      channelNoteSource: { chatKind: 'group', toolsHint: 'cindy_feishu_bot' },
+      channelToolScope: {
+        channel: 'feishu', chatKind: 'group', chatId: 'oc_team', threadId: '',
+        botId: BOT_CONTEXT, laneUserId: userId, requesterIsOwner: false, triggerMessageId: 'om_wiki',
+        companion: true, im: {} as never, respondent: 'member',
+        readGroupPolicy: () => ({ ...DEFAULT_FEISHU_GROUP_BOT_POLICY, guestPermission: 'auto' }),
+      },
+    });
+    const h = harnesses.get('lane:im:feishu:777:g:oc_team')!;
+    expect(h.send).toHaveBeenCalledOnce();
+    const content = h.send.mock.calls[0]![0].content;
+    expect(content).toContain('私人长期记忆');
+    expect(content).not.toContain('cindy_feishu_bot');
+    h.emit({ type: 'error', data: {
+      isTerminal: true, reason: 'codex_reasoning_stalled', message: 'Please retry.',
+    } } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.im.sendText).toHaveBeenCalledOnce());
+    expect(mocks.im.sendText.mock.calls[0]![1]).toContain('飞书知识库');
+    expect(h.send).toHaveBeenCalledOnce();
   });
 
   it('routes private topic scopes to independent durable companion lanes', async () => {

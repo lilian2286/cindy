@@ -13,6 +13,26 @@ export interface ImChannelNoteSource {
   toolsHint?: string;
 }
 
+export function withFeishuGroupCapabilities(
+  source: ImChannelNoteSource | undefined,
+  group?: { companionId?: string; turn: { toolsDisabled: boolean } },
+): ImChannelNoteSource | undefined {
+  if (!group || (!group.companionId && !group.turn.toolsDisabled)) return source;
+  const access = group.turn.toolsDisabled
+    ? '本轮是纯聊天模式，不能调用工具。'
+    : '本轮只可使用实际列出的工具。';
+  const boundary = group.companionId
+    ? '飞书或 Lark 应用授权不代表本轮已接入工具。检索知识库前先核对本轮工具清单。不得写入伙伴的私人长期记忆。'
+    : '';
+  return {
+    ...source,
+    chatKind: 'group',
+    senderIsOwner: false,
+    toolsHint: access + boundary +
+      '直接回答能完成的部分。所需工具未提供时，请立即说明本轮缺少的工具，不推断应用未授权，并给出可行的下一步，例如请对方贴出可公开的文档摘录供你整理。不要承诺调用缺失的工具，不要反复尝试。',
+  };
+}
+
 function channelLabel(channel: string): string | null {
   const name = imChannelDisplayName(channel);
   if (!name) return null;

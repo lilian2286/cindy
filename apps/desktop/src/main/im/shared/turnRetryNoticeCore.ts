@@ -484,7 +484,10 @@ export function createTurnRetryNotices(
     );
   }
 
-  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions, feishuCompanionGuest = false): string {
+    if (feishuCompanionGuest && terminalErrorRecord(data).reason === 'codex_reasoning_stalled') {
+      return imText('imBot.text.shared.retry.feishuGuestReasoningStalled');
+    }
     return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
