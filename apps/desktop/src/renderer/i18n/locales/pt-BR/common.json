@@ -17236,6 +17236,8 @@
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
           "scope": {
+            "linked": "Os projetos locais vinculados são privados por padrão. Adicione pastas e salve para que este grupo possa lê-las.",
+            "choose": "Adicionar {{path}} às pastas somente leitura deste grupo",
             "readOnly": "Somente leitura (repositórios e documentos na nuvem)",
             "hint": "Quem pode fazer perguntas pode pesquisar arquivos nas pastas selecionadas e documentos do Feishu no novo formato na wiki. Todo o grupo vê as respostas.",
             "local": "Repositórios locais (até 12)",
@@ -18242,7 +18244,8 @@
           "rateLimitRetrying": "Limite de solicitações atingido. Tentando novamente de forma automática ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "O serviço do modelo está ocupado. Tentando novamente de forma automática ({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "O serviço do modelo está ocupado. Tentando novamente de forma automática…",
-          "feishuGuestReasoningStalled": "Parei porque não houve progresso. Para consultar a wiki do Lark ou atualizar a memória privada, verifique se as ferramentas estão disponíveis nesta conversa. Também posso analisar trechos que possam ser compartilhados aqui.",
+          "feishuGuestPolicyChanged": "As configurações do grupo mudaram e a solicitação foi interrompida. Mencione o bot novamente para consultar com as permissões atuais.",
+          "feishuGuestReasoningStalled": "O raciocínio do modelo parou. Os resultados podem estar incompletos. Mencione o bot novamente e reenvie a pergunta.",
           "overloadFailed": "⚠️ O serviço do modelo está ocupado — o serviço de origem está sem capacidade no momento. Reenvie esta mensagem aqui para tentar novamente ou mude para outro modelo no Cindy. (Clicar em “Tentar novamente” no app para desktop também continua a tarefa, mas o resultado não volta para esta mensagem.)"
         },
         "openAiReconnect": "Reconecte o ChatGPT no Cindy em Configurações → Provedores → OpenAI e envie uma mensagem aqui.",

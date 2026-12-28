@@ -1,7 +1,7 @@
 import { guestReadScope, type FeishuGroupRuntime } from './groupRuntime.js';
 import { createGuestProjectReader } from './guestProjectReader.js';
 import { readGuestWikiData } from './guestWiki.js';
-import { createGuestWikiReader } from './guestWikiReader.js';
+import { createGuestWikiReader, guestWikiFailure } from './guestWikiReader.js';
 
 export function prepareGuestRead(
   group: FeishuGroupRuntime, triggerId: string | undefined, active: () => boolean,
@@ -25,16 +25,23 @@ export function prepareGuestRead(
   const wiki = grant.wiki ? createGuestWikiReader(grant.wiki, (path, params) => readGuestWikiData(scope, check, path, params)) : undefined;
   let remaining = 48;
   let budget = 256 * 1024;
-  let busy = false;
+  let wikiBlocked: string | undefined;
+  const queues = new Map<string, Promise<void>>();
   return async (input: unknown): Promise<string> => {
     check();
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('FEISHU_GUEST_INVALID');
     const { source, ...args } = input as Record<string, unknown>;
     const reader = source === 'project' ? project : source === 'wiki' ? wiki : undefined;
-    if (!reader || !['list', 'search', 'read'].includes(String(args.action)) || busy) throw new Error('FEISHU_GUEST_DENIED');
+    if (!reader || typeof source !== 'string' || !['list', 'search', 'read'].includes(String(args.action))) throw new Error('FEISHU_GUEST_DENIED');
     if (--remaining < 0 || budget <= 0) return '{"error":"QUERY_LIMIT"}';
-    busy = true;
+    const previous = queues.get(source);
+    let release!: () => void;
+    queues.set(source, new Promise<void>(resolve => { release = resolve; }));
     try {
+      if (previous) await previous;
+      check();
+      if (budget <= 0) return '{"error":"QUERY_LIMIT"}';
+      if (source === 'wiki' && wikiBlocked) return wikiBlocked;
       const data = await reader(args);
       check();
       const text = JSON.stringify(data);
@@ -42,11 +49,19 @@ export function prepareGuestRead(
       return budget < 0 ? '{"error":"QUERY_LIMIT"}' : text;
     } catch (error) {
       check();
-      if (error instanceof Error && error.message === 'FEISHU_WIKI_LIMIT') return '{"error":"QUERY_LIMIT"}';
-      if ((error as { code?: unknown } | null)?.code === 99991672) return '{"error":"FEISHU_READ_PERMISSION_REQUIRED"}';
+      if (source === 'wiki' && !(error instanceof Error && error.message === 'FEISHU_WIKI_DENIED')) {
+        const failure = guestWikiFailure(error);
+        if (args.action === 'read' && !failure && error && typeof error === 'object' && 'httpStatus' in error
+          && (error.httpStatus === 403 || error.httpStatus === 404 || error.httpStatus === 410)) {
+          throw new Error('FEISHU_GUEST_DENIED');
+        }
+        const response = JSON.stringify({ error: failure ?? 'WIKI_UNAVAILABLE' });
+        if (failure === 'WIKI_RATE_LIMITED' || failure === 'WIKI_QUERY_LIMIT') wikiBlocked = response;
+        return response;
+      }
       throw new Error('FEISHU_GUEST_DENIED');
     } finally {
-      busy = false;
+      release();
     }
   };
 }

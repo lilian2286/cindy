@@ -21,6 +21,32 @@ function fixture(spaces = grant.spaces) {
 }
 
 describe('scoped Wiki reader', () => {
+  it.each([{ httpStatus: 403 }, { httpStatus: 404 }, { httpStatus: 503 }, new Error('FEISHU_WIKI_TIMEOUT')])(
+    'advances past a single inaccessible document and returns subsequent results with coverage gaps %j', async failure => {
+      const { get, run } = fixture();
+      const items = Array.from({ length: 5 }, (_, index) => ({
+        ...page, node_token: 'WikiPage' + index, obj_token: 'DocPage' + index, url: undefined,
+      }));
+      get.mockResolvedValueOnce({ items }).mockResolvedValueOnce({ node: items[0] }).mockRejectedValueOnce(failure);
+      for (const node of items.slice(1)) get.mockResolvedValueOnce({ node }).mockResolvedValueOnce({ content: '红点规则' });
+      const args = { action: 'search', space: '101', body: true, query: '红点' };
+      expect(await run(args)).toMatchObject({ incomplete: true, skippedDocuments: 1, nextOffset: 3,
+        pages: [{ url: 'https://www.feishu.cn/wiki/WikiPage1' }, { token: 'WikiPage2' }] });
+      expect(await run({ ...args, offset: 3 })).toMatchObject({ pages: [{ token: 'WikiPage3' }, { token: 'WikiPage4' }] });
+      expect(get.mock.calls.filter(([, params]) => params?.token === 'WikiPage0')).toHaveLength(1);
+      get.mockResolvedValueOnce({ node: items[0] }).mockRejectedValueOnce(failure);
+      await expect(run({ action: 'read', token: 'WikiPage0' })).rejects.toBe(failure);
+    });
+
+  it.each([new Error('FEISHU_GUEST_SCOPE_CHANGED'), new Error('FEISHU_WIKI_LIMIT'), { httpStatus: 429 },
+    { code: 99991400, httpStatus: 400 }, { code: 99991672, httpStatus: 403 }, { httpStatus: 401 }, new Error('unexpected')])(
+    'terminates the entire scan on access change, limits or unclassified failure %j', async failure => {
+      const { get, run } = fixture();
+      get.mockResolvedValueOnce({ items: [page, latest] }).mockRejectedValueOnce(failure);
+      await expect(run({ action: 'search', space: '101', body: true, query: '红点' })).rejects.toBe(failure);
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
   it('follows filtered empty pages, restricts recursive title lookup to granted nodes and includes dates', async () => {
     const { get, run } = fixture();
     get.mockResolvedValueOnce({ items: [{ space_id: '202', name: 'hidden' }], has_more: true, page_token: 'more' })

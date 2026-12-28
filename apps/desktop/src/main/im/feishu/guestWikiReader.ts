@@ -90,7 +90,7 @@ export function guestWikiReference(grant: FeishuGuestWiki, node: Entry, space?: 
     readable: node.obj_type === 'docx' && validToken(node.obj_token),
     createdAt: date(node.obj_create_time) ?? date(node.node_create_time),
     updatedAt: date(node.obj_edit_time),
-    ...(url?.kind === 'wiki' && url.token === node.node_token ? { url: url.url } : {}),
+    url: url?.kind === 'wiki' && url.token === node.node_token ? url.url : 'https://www.feishu.cn/wiki/' + node.node_token,
   };
 }
 
@@ -103,6 +103,22 @@ async function document(grant: FeishuGuestWiki, read: Read, target: Target, spac
   if (typeof raw.content !== 'string') return;
   const content = cleanGuestWikiText(raw.content, maxDocumentChars);
   return { page, content, truncated: raw.content.length > maxDocumentChars };
+}
+
+export function guestWikiFailure(error: unknown) {
+  const { code, httpStatus } = record(error);
+  if (code === 99991672 || code === 99991679) return 'FEISHU_READ_PERMISSION_REQUIRED';
+  if (code === 99991400 || httpStatus === 429) return 'WIKI_RATE_LIMITED';
+  if (error instanceof Error && error.message === 'FEISHU_WIKI_LIMIT') return 'WIKI_QUERY_LIMIT';
+  if (error instanceof Error && error.message === 'FEISHU_WIKI_TIMEOUT') return 'WIKI_TIMEOUT';
+}
+
+function skippableDocumentError(error: unknown) {
+  const failure = guestWikiFailure(error);
+  if (failure) return failure === 'WIKI_TIMEOUT';
+  const { code, httpStatus } = record(error);
+  if (typeof code === 'number' && code >= 99990000) return false;
+  return typeof httpStatus === 'number' && [403, 404, 408, 410, 500, 502, 503, 504].includes(httpStatus);
 }
 
 async function extend(grant: FeishuGuestWiki, read: Read, catalog: Catalog, spacesOnly: boolean) {
@@ -184,6 +200,7 @@ export function createGuestWikiReader(grant: FeishuGuestWiki, read: Read) {
     const pages: Page[] = [];
     let index = offset;
     let partial = false;
+    let skippedDocuments = 0;
     while (pages.length + spaces.length < maxResults) {
       if (index === catalog.items.length) {
         if (!catalog.jobs.length || !remaining) break;
@@ -198,7 +215,11 @@ export function createGuestWikiReader(grant: FeishuGuestWiki, read: Read) {
         if (item.title.toLowerCase().includes(needle)) pages.push(item);
       } else if (item.readable) {
         if (remaining < 2) break;
-        const doc = await document(scope, get, { kind: 'wiki', token: item.token }, item.space);
+        const doc = await document(scope, get, { kind: 'wiki', token: item.token }, item.space).catch(error => {
+          if (!skippableDocumentError(error)) throw error;
+          skippedDocuments++;
+          return undefined;
+        });
         partial ||= !doc || doc.truncated;
         if (doc) {
           const hit = doc.content.toLowerCase().indexOf(needle);
@@ -215,6 +236,7 @@ export function createGuestWikiReader(grant: FeishuGuestWiki, read: Read) {
     pages.sort((a, b) => modified(b).localeCompare(modified(a)));
     return {
       ...(spacesOnly ? { spaces } : { pages }), incomplete: partial || more,
+      ...(skippedDocuments ? { skippedDocuments } : {}),
       ...(more ? { nextOffset: index } : {}),
     };
   };

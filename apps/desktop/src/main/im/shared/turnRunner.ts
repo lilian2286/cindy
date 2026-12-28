@@ -418,6 +418,7 @@ interface QueuedSend {
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
   groupRuntime?: FeishuGroupRuntime;
+  guestNote?: (available: boolean) => string | null;
   wikiPrepared?: boolean;
   userMessage: UserMessage;
   rowId: string;
@@ -1249,8 +1250,13 @@ export function createTurnRunner(
           await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
           return { kind: 'rejected', reason: 'group_member_not_admitted' };
         }
+        const boundUser = companionId && turn.subject.zone === 'external' && turn.subject.policy.guestReaderId
+          ? feishuScope.im.getOwnerOpenId?.() : undefined;
         const scope = { ...feishuScope, requesterIsOwner: false, groupSubject: turn.subject, assertCurrent: () => {
           feishuScope.assertCurrent?.();
+          if (boundUser !== undefined && feishuScope.im.getOwnerOpenId?.() !== boundUser) {
+            throw new Error('FEISHU_OWNER_CHANGED');
+          }
           if (companionId && companionBotIdFor(botContextId, userId) !== companionId) {
             throw new Error('IM companion binding changed');
           }
@@ -1889,9 +1895,13 @@ export function createTurnRunner(
     );
     turn.requesterIsOwner = effectiveRequesterIsOwner;
     turn.botContextId = botContextId;
-    const reads = groupRuntime && !args.protectedContent && state.makerSession.agentKind === 'codex'
+    const reads = groupRuntime && !args.protectedContent
       && groupRuntime.scope.triggerMessageId === userMessageId ? guestReadScope(groupRuntime) : undefined;
-    const channelNote = withFeishuGroupCapabilities(args.channelNoteSource, groupRuntime, reads);
+    const noteSource = args.channelNoteSource;
+    const noteFor = (available: boolean) => {
+      const source = withFeishuGroupCapabilities(noteSource, groupRuntime, available ? reads : undefined, !!reads);
+      return source ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, source) : null;
+    };
     const item: QueuedSend = {
       ...(channel === 'feishu' && args.messageEffort ? { messageEffort: args.messageEffort } : {}),
       checkNew: preWire.checkNew,
@@ -1900,13 +1910,12 @@ export function createTurnRunner(
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
+      ...(reads ? { guestNote: noteFor } : {}),
       userMessage: buildImUserMessage(
         args.agentText ?? text,
         [...attachments, ...(args.contextAttachments ?? [])],
         sharedSession,
-        channelNote
-          ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, channelNote)
-          : null,
+        reads ? null : noteFor(false),
       ),
       rowId: row.id,
       text,
@@ -2253,6 +2262,17 @@ export function createTurnRunner(
       && group.scope.inputClientId === item.prePersistedUserMessage?.clientId);
   }
 
+  function prepareGuestMessage(state: SessionState, item: QueuedSend, message: UserMessage) {
+    const guestRead = guestReadForSend(state, item);
+    const note = item.guestNote?.(!!guestRead);
+    return {
+      guestRead,
+      message: note ? prependNoteToWireUserMessage(
+        message as Parameters<typeof prependNoteToWireUserMessage>[0], note,
+      ) as UserMessage : message,
+    };
+  }
+
   async function effortForSend(state: SessionState, item: QueuedSend) {
     if (!item.messageEffort) return;
     const session = state.makerSession;
@@ -2412,6 +2432,7 @@ export function createTurnRunner(
     const permissionWait = new AbortController();
     item.turn.permissionWait = permissionWait;
     try {
+      if (item.guestNote) item.groupRuntime?.scope.assertCurrent?.();
       if (item.turn.notificationReply) {
         await item.turn.revalidateNotificationReply?.();
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
@@ -2676,12 +2697,13 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const guest = prepareGuestMessage(state, item, outgoingMessage as UserMessage);
+      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(guest.message, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
-          guestRead: guestReadForSend(state, item),
+          guestRead: guest.guestRead,
           ...(messageEffort ? { messageEffort } : {}),
           rawChannelText: item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
@@ -2965,6 +2987,15 @@ export function createTurnRunner(
         settleTurnTerminal(item.turn);
         if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
         return { kind: 'rejected', reason: 'aborted' };
+      }
+      if (item.guestNote && err instanceof Error && err.message === 'IM group policy changed') {
+        const reason = 'FEISHU_GROUP_POLICY_CHANGED';
+        const notice = imText('imBot.text.shared.retry.feishuGuestPolicyChanged');
+        await handleSendPreDispatchFailure(state, userId, {
+          turn: item.turn, source: failureSource, reason, context: buildSendContext(rowId),
+          localizedError: notice, onEarlyReject: item.onEarlyReject,
+        });
+        return { kind: 'rejected', reason, notice };
       }
       if (item.messageEffort && err instanceof Error && err.message === 'IM_MESSAGE_EFFORT_UNAVAILABLE') {
         await handleSendPreDispatchFailure(state, userId, {
@@ -4119,6 +4150,11 @@ export function createTurnRunner(
         case 'error':
           if (!isTerminalAgentErrorEvent(event)) {
             return handleRetryNoticeEvent(turn, event);
+          }
+          if (turn.overloadRetryItem?.guestNote && event.data && typeof event.data === 'object'
+            && 'reason' in event.data && event.data.reason === 'codex_reasoning_stalled') {
+            turn.terminalErrorCode = 'codex_reasoning_stalled';
+            return handleTurnErrorAsync(state, userId, event.data);
           }
           if (
             state.queue[0] === turn &&
@@ -5883,12 +5919,13 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const guest = prepareGuestMessage(state, item, retryOutgoing as UserMessage);
+      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(guest.message, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
-          guestRead: guestReadForSend(state, item),
+          guestRead: guest.guestRead,
           ...(messageEffort ? { messageEffort } : {}),
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
@@ -6333,7 +6370,7 @@ export function createTurnRunner(
     if (turn) clearActivityTicker(turn);
     if (turn) {
       turn.terminalKind = 'error';
-      turn.terminalErrorCode = 'agent_turn_error';
+      turn.terminalErrorCode ??= 'agent_turn_error';
     }
     if (turn) completeTurnCallback(turn);
     if (turn) clearRunningIndicators(turn.presenter.activity);
@@ -6404,7 +6441,10 @@ export function createTurnRunner(
       } catch {
       }
     }
-    if (turn) settleTurnTerminal(turn);
+    if (turn.terminalErrorCode === 'codex_reasoning_stalled' && !turn.presenter.wholeText().trim()) {
+      turn.presenter.replaceBody(msg);
+    }
+    settleTurnTerminal(turn);
     if (finishDeferredDetachIfIdle(state)) return;
     if (forgetIfClosedAndIdle(state, 'maker session closed after terminal turn error')) return;
     maybeDispatchNextQueued(state, userId);

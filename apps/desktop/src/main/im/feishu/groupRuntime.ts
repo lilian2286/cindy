@@ -27,7 +27,7 @@ function runtimeKey(group: FeishuGroupRuntime) {
   return JSON.stringify([group.companionId, group.scope.botId, group.scope.chatId,
     group.turn.sessionOptions, group.turn.effectivePermissionMode, tier,
     group.policy.guestPermission, group.turn.allowGuestMemory, group.policy.systemPrompt, group.policy.guestWiki,
-    group.policy.guestProjects, group.policy.projectDir, !!guestReadScope(group)]);
+    group.policy.guestProjects, group.policy.projectDir, guestReadScope(group) ? group.scope.respondent : null]);
 }
 
 export function guestReadScope(group: FeishuGroupRuntime) {

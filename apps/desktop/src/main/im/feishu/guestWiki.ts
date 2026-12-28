@@ -1,6 +1,6 @@
 import { assertSealedExecutionSubject, type FeishuGuestWiki } from '@cindy/maker-shared/execution-policy';
 import type { FeishuGroupRuntime } from './groupRuntime.js';
-import { cleanGuestWikiText, guestWikiReference, guestWikiSpaceAllowed } from './guestWikiReader.js';
+import { cleanGuestWikiText, guestWikiFailure, guestWikiReference, guestWikiSpaceAllowed } from './guestWikiReader.js';
 
 type Entry = Record<string, unknown>;
 type Query = { kind: 'wiki' | 'docx'; token: string } | { kind: 'titles'; terms: string[]; listSpaces: boolean };
@@ -124,7 +124,7 @@ export async function readGuestWikiData(
     const response = await Promise.race([
       scope.im.callApi({ method: 'GET', path, ...(params ? { params } : {}) }),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('FEISHU_WIKI_LIMIT')), ms);
+        timer = setTimeout(() => reject(new Error('FEISHU_WIKI_TIMEOUT')), ms);
       }),
     ]);
     check();
@@ -171,9 +171,12 @@ export async function feishuGuestWikiContext(
   } catch (error) {
     check();
     result.incomplete = true;
-    result.notice = entry(error).code === 99991672
+    const failure = guestWikiFailure(error);
+    result.notice = failure === 'WIKI_RATE_LIMITED'
+      ? '飞书暂时限制了查询频率，请稍后再试。'
+      : failure === 'FEISHU_READ_PERMISSION_REQUIRED'
       ? '飞书拒绝了读取请求，当前机器人缺少相应的只读接口权限，请联系应用管理员。'
-      : error instanceof Error && error.message === 'FEISHU_WIKI_LIMIT'
+      : failure === 'WIKI_QUERY_LIMIT' || failure === 'WIKI_TIMEOUT'
         ? '本次查询已达到时间或数量上限，可提供更具体的知识库页面链接。'
         : '未能完成知识库读取。请确认链接、文档分享范围及机器人访问权限。';
   }

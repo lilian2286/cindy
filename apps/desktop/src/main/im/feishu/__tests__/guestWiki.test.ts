@@ -137,6 +137,15 @@ describe('Feishu companion Wiki references', () => {
     expect(callApi).toHaveBeenCalledOnce();
   });
 
+  it.each([{ httpStatus: 429 }, { httpStatus: 400, code: 99991400 }])('reports rate limits without retrying %j', async error => {
+    const { ask, callApi } = setup();
+    callApi.mockRejectedValueOnce(error);
+    const note = await ask('列出知识库');
+    expect(note).toContain('限制了查询频率');
+    expect(note).not.toContain('缺少相应');
+    expect(callApi).toHaveBeenCalledOnce();
+  });
+
   it('stops on a network timeout or a repeating cursor', async () => {
     vi.useFakeTimers();
     const { ask, callApi } = setup();

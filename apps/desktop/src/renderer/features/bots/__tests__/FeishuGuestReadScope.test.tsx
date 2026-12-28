@@ -39,20 +39,21 @@ const connection: BotImConnectionView = {
   status: { kind: 'connected', appId: binding.appId },
 };
 
-async function openGroup(settings: Partial<FeishuGroupBotPolicy>, deviceId?: string) {
+async function openGroup(settings: Partial<FeishuGroupBotPolicy>, deviceId?: string, projects?: unknown) {
   const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, ...settings };
   const group = { chatId: binding.chatId, chatName: 'This group', activation: 'mention' as const, policy };
   const snapshot = { connectionId: connection.id, groups: [group, { ...group, chatId: 'oc_other', chatName: 'Other group' }] };
   const setGroupActivation = vi.fn(async () => snapshot);
   const api = { listGroups: vi.fn(async () => snapshot), setGroupActivation } as unknown as BotImConnectionApi;
   const showOpenDirectory = vi.fn();
-  vi.stubGlobal('electronAPI', { dialog: { showOpenDirectory } });
+  vi.stubGlobal('electronAPI', { dialog: { showOpenDirectory }, localDb: { bots: { projects } } });
   render(
     <ConfirmDialogProvider>
       <BotImConnectionDialog connection={connection} api={api} botName="Mia" open deviceId={deviceId} />
     </ConfirmDialogProvider>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: /^This group .*feishuPolicy\.configure/ }));
+  const open = await screen.findByRole('button', { name: /^This group .*feishuPolicy\.configure/ });
+  await act(async () => { fireEvent.click(open); });
   return { showOpenDirectory, setGroupActivation };
 }
 
@@ -66,6 +67,30 @@ async function selectWiki(mode: string) {
 }
 
 describe('Feishu guest read scope', () => {
+  it('only offers linked available local projects and saves selected paths explicitly for one group', async () => {
+    const option = { linked: true, available: true };
+    const list = vi.fn(async () => [
+      { ...option, id: '1', path: '/work/client' }, { ...option, id: '2', path: '/work/server' },
+      { ...option, id: '3', path: '/work/not-linked', linked: false },
+      { ...option, id: '4', path: '/work/unavailable', available: false },
+      { ...option, id: '5', path: '/work/remote', deviceId: 'remote' },
+    ]);
+    const { setGroupActivation, showOpenDirectory } = await openGroup({}, undefined, { list });
+    expect(await screen.findByText(prefix + 'linked')).toBeTruthy();
+    expect(list).toHaveBeenCalledWith(binding.companionId);
+    expect(screen.queryByText(/not-linked|unavailable|remote/)).toBeNull();
+    expect(screen.getByText(prefix + 'empty')).toBeTruthy();
+    await clickButton('choose /work/client');
+    await clickButton('choose /work/server');
+    expect(setGroupActivation).not.toHaveBeenCalled();
+    expect(showOpenDirectory).not.toHaveBeenCalled();
+    await clickButton('save');
+    expect(setGroupActivation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: connection.id, chatId: binding.chatId, mode: 'mention',
+      policy: { guestProjectRoots: ['/work/client', '/work/server'] },
+    }));
+  });
+
   it('keeps inherited wiki access when sharing only picked folders with this group', async () => {
     const { showOpenDirectory, setGroupActivation } = await openGroup({ guestWiki: { ...binding, spaces: 'all' } });
     expect(screen.getByText(prefix + 'empty')).toBeTruthy();

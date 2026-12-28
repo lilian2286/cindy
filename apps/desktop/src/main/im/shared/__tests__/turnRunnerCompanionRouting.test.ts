@@ -1,6 +1,6 @@
-import { noteFeishuGroupRuntimeStarted } from '../../feishu/groupRuntime.js';
+import { noteFeishuGroupRuntimeStarted, readChannelGroupPolicy } from '../../feishu/groupRuntime.js';
 import { MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
-import { DEFAULT_FEISHU_GROUP_BOT_POLICY } from '../../../../shared/botImConnection.js';
+import { DEFAULT_FEISHU_GROUP_BOT_POLICY, type FeishuGroupBotPolicy } from '../../../../shared/botImConnection.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import { acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch, clearSessionRuntimeControlState,
@@ -12,7 +12,7 @@ afterEach(() => clearSessionRuntimeControlState('mimi-main'));
 import type { AgentEvent, MakerEvent, Session, SessionSendResult, TurnPermissionPolicy } from '@cindy/maker-core';
 import { formatSubscriptionResetTime } from '@cindy/maker-shared/error-redaction';
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as ownerStorage from '../../../appSessionState.js';
@@ -1175,6 +1175,273 @@ describe('turnRunner: connection handed to a companion bot', () => {
     h.emit({ type: 'done', data: null } as AgentEvent);
   });
 
+  function groupReaderFixture(roots: string[]) {
+    const appId = 'cli_demo';
+    const userId = 'g/oc_team';
+    const routeKey = 'im:feishu:cli_demo:g:oc_team';
+    const id = 'lane:' + routeKey;
+    const scope = { appId, chatId: 'oc_team', companionId: 'bot-mimi' };
+    const policy: FeishuGroupBotPolicy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY,
+      guestProjects: { ...scope, roots }, guestWiki: { ...scope, spaces: 'all' } };
+    const pages = Array.from({ length: 5 }, (_, index) => ({
+      space_id: '123', node_token: 'WikiPage' + index, node_type: 'origin', obj_type: 'docx', obj_token: 'Object' + index,
+      title: index === 0 ? '调优' : '优化', obj_edit_time: String(1735689600 + index),
+    }));
+    const callApi = vi.fn(async (request: { method: string; path: string; params?: { token?: string } }) => {
+      if (request.method !== 'GET') throw new Error('unsupported');
+      if (request.path.endsWith('/spaces')) return { data: { items: [{ space_id: '123', name: 'Team' }] } };
+      if (request.path.endsWith('/nodes')) return { data: { items: pages } };
+      if (request.path.endsWith('/get_node')) return { data: { node: pages.find(p => p.node_token === request.params?.token) } };
+      if (request.path.endsWith('/raw_content')) return { data: { content: '红点规则'.repeat(1500) } };
+      throw new Error('unsupported');
+    });
+    const maker = getMaker();
+    const create = vi.mocked(maker.createSession);
+    const original = create.getMockImplementation()!;
+    const close = vi.fn(async (current: Session) => {
+      if (harnesses.get(id)?.session === current) harnesses.delete(id);
+      return 'closed';
+    });
+    Object.assign(maker, { closeSessionIfCurrent: close });
+    mocks.dbSelect.mockImplementation(() => ({ from: () => ({ where: () => ({
+      limit: async () => [{ ...botRows.get(id), status: 'active', agentKind: 'codex', workingDir: '/tmp/wd' }],
+    }) }) }));
+    create.mockImplementation(async options => {
+      const existing = harnesses.get(id)?.session;
+      const session = await original(options);
+      if (session === existing) return session;
+      const access = readChannelGroupPolicy(scope.companionId, id, routeKey);
+      Object.assign(session, { agentKind: 'codex', readOnlyTools: !!access?.feishuGuestRead });
+      harnesses.get(id)!.send.mockImplementation(async (_message, opts) => {
+        await opts.beforeProviderStart();
+        await opts.onAccepted();
+        return { accepted: true };
+      });
+      noteFeishuGroupRuntimeStarted(id);
+      return session;
+    });
+    companion.readBinding.mockImplementation((bot: string) => bot === appId ? binding : null);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+    });
+    let message = 0;
+    const bound = { id: 'ou_owner' };
+    function inputFor(respondent: string, text: string): Parameters<typeof runner.runAgentTurn>[0] {
+      const owner = respondent === 'ou_owner';
+      const userMessageId = 'om_group_' + ++message;
+      return {
+        botContextId: appId, userId, userMessageId, text, attachments: [],
+        requesterIsOwner: owner, questionRespondentId: respondent,
+        channelToolScope: {
+          channel: 'feishu', chatKind: 'group', chatId: scope.chatId, threadId: '', respondent,
+          botId: appId, laneUserId: userId, requesterIsOwner: owner, triggerMessageId: userMessageId,
+          companion: true, assertCurrent: vi.fn(), readGroupPolicy: () => policy,
+          im: { callApi, getOwnerOpenId: () => bound.id, getService: () => 'feishu', getBotAppId: () => appId } as never,
+        },
+      };
+    }
+    async function send(respondent: string, text: string) {
+      const result = await runner.dispatchAgentTurn({
+        ...inputFor(respondent, text), queueMode: 'external', beforeProviderStart: async () => {},
+      });
+      if (result.kind !== 'accepted') throw new Error(result.reason);
+      const h = harnesses.get(id)!;
+      const [input, options] = h.send.mock.calls.at(-1)!;
+      const read = options[MAIN_OWNED_SEND_CONTEXT].guestRead;
+      const query = async (args: object) => JSON.parse(await read(args));
+      const finish = async () => {
+        h.emit({ type: 'done', data: null } as AgentEvent);
+        await result.terminal;
+      };
+      return { h, input, options, read, query, finish, terminal: result.terminal };
+    }
+    return { send, inputFor, bound, id, close, policy, callApi };
+  }
+
+  it('rechecks a queued member request before preparing a runtime and dispatches the following valid request', async () => {
+    const { id, inputFor, policy, callApi } = groupReaderFixture(['/work/client']);
+    await runner.runAgentTurn(inputFor('ou_one', 'first'));
+    const first = harnesses.get(id)!;
+    await runner.runAgentTurn(inputFor('ou_two', 'stale'));
+    delete policy.guestProjects;
+    await runner.runAgentTurn(inputFor('ou_two', 'current'));
+    expect(first.send).toHaveBeenCalledOnce();
+    first.emit({ type: 'done', data: null } as AgentEvent);
+    await vi.waitFor(() => expect(JSON.stringify(mocks.im.sendText.mock.calls)).toContain('本群设置已更新'));
+    await vi.waitFor(() => expect(harnesses.get(id)).not.toBe(first));
+    const latest = harnesses.get(id)!;
+    await vi.waitFor(() => expect(latest.send).toHaveBeenCalledOnce());
+    const [input, options] = latest.send.mock.calls[0]!;
+    expect(input.content).toContain('current');
+    expect(input.content).not.toContain('stale');
+    expect(input.content).toContain('本群未共享本地仓库');
+    const read = options[MAIN_OWNED_SEND_CONTEXT].guestRead;
+    await expect(read({ source: 'project', action: 'list' })).rejects.toThrow();
+    expect(await read({ source: 'wiki', action: 'list' })).toContain('Team');
+    expect(callApi).toHaveBeenCalledOnce();
+    latest.emit({ type: 'done', data: null } as AgentEvent);
+  });
+
+  it('keeps valid explicit folders independent of a foreign Wiki grant and invalidates both on identity change', async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'im-reads-')));
+    try {
+      const { send, policy, callApi, bound } = groupReaderFixture([root]);
+      delete policy.guestProjects;
+      policy.projectDir = root;
+      policy.guestWiki = { ...policy.guestWiki!, chatId: 'oc_other' };
+      const guest = await send('ou_one', '查项目');
+      expect((await guest.query({ source: 'project', action: 'list' })).repos).toHaveLength(1);
+      await expect(guest.read({ source: 'wiki', action: 'list' })).rejects.toThrow();
+      expect(callApi).not.toHaveBeenCalled();
+      bound.id = 'ou_changed';
+      await expect(guest.read({ source: 'project', action: 'list' })).rejects.toThrow();
+      await guest.finish();
+      policy.projectDir = null;
+      const none = await send('ou_two', '有共享项目吗');
+      expect(none.read).toBeUndefined();
+      expect(none.input.content).not.toContain('cindy_group_read');
+      expect(none.options.toolsDisabled).toBe(true);
+      await none.finish();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuilds an old group lane, reads both repositories and Wiki, isolates senders and honors queued revocation', async () => {
+    const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'im-reads-')));
+    try {
+      const roots = ['client', 'server'].map(name => path.join(scratch, name));
+      const files = ['Badge.cs', 'badge.go'];
+      for (const [index, root] of roots.entries()) {
+        await mkdir(root);
+        await writeFile(path.join(root, files[index]!), '红点规则\n'.repeat(1700));
+      }
+      const { id, send, policy, close, callApi } = groupReaderFixture(roots);
+      const old = makeSessionHarness(id);
+      harnesses.set(id, old);
+      const first = await send('ou_one', '按日期梳理调优和优化需求文档，哪些红点规则被后来的需求改了？请附原文链接。最后告诉我现在的红点规则。');
+      expect(old.send).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+      expect(first.options.toolsDisabled).toBe(true);
+      expect(first.input.content).toContain('cindy_group_read');
+      expect(first.input.content).toContain('项目仓库');
+      expect(first.input.content).toContain('云文档');
+      const list = { action: 'list', source: 'project' };
+      const wiki = { action: 'list', source: 'wiki' };
+      const [projects, spaces, hits] = await Promise.all([first.query(list), first.query(wiki),
+        first.query({ ...list, action: 'search', query: '红点' })]);
+      expect(projects.repos).toEqual([{ repo: 1, name: 'client' }, { repo: 2, name: 'server' }]);
+      expect(spaces.spaces).toEqual([{ space: '123', name: 'Team' }]);
+      expect(hits.matches).toMatchObject([{ repo: 1, path: files[0] }, { repo: 2, path: files[1] }]);
+      for (const hit of hits.matches) {
+        const request = { source: 'project', action: 'read', repo: hit.repo, path: hit.path };
+        const start = await first.query(request);
+        expect(start.nextOffset).toBeGreaterThan(0);
+        expect((await first.query({ ...request, offset: start.nextOffset })).text).toContain('红点');
+        for (const file of ['../other.cs', '.env', 'credentials.json']) {
+          expect((await first.query({ ...request, path: file })).error).toBeTruthy();
+        }
+      }
+      await expect(first.read({ ...list, action: 'write' })).rejects.toThrow();
+      const search = { ...wiki, action: 'search', space: '123', query: '调优' };
+      expect((await first.query(search)).pages).toMatchObject([{ title: '调优' }]);
+      const body = { ...search, body: true, query: '红点' };
+      const matches = await first.query(body);
+      expect(matches.pages).toHaveLength(4);
+      expect((await first.query({ ...body, offset: matches.nextOffset })).pages).toHaveLength(1);
+      const page = { ...wiki, action: 'read', url: matches.pages[0].url };
+      expect(page.url).toBe('https://www.feishu.cn/wiki/WikiPage3');
+      const beginning = await first.query(page);
+      expect((await first.query({ ...page, offset: beginning.nextOffset })).text).toContain('红点');
+      await first.finish();
+      const follow = await send('ou_one', '后来又改了什么？');
+      expect(follow.h).toBe(first.h);
+      await expect(first.read(list)).rejects.toThrow();
+      expect((await follow.query(list)).repos).toHaveLength(2);
+      await follow.finish();
+      const other = await send('ou_two', '还有吗？');
+      expect(other.h).not.toBe(first.h);
+      expect((await other.query(list)).repos).toHaveLength(2);
+      await other.finish();
+      const owner = await send('ou_owner', '核查');
+      expect(owner.h).not.toBe(other.h);
+      expect(owner.read).toBeUndefined();
+      expect(owner.options.toolsDisabled).not.toBe(true);
+      await owner.finish();
+      const guest = await send('ou_one', '继续');
+      expect(guest.h).not.toBe(owner.h);
+      expect(guest.options.toolsDisabled).toBe(true);
+      callApi.mockClear();
+      const pending = [guest.query(wiki), guest.query(wiki)];
+      delete policy.guestProjects;
+      expect(await Promise.allSettled(pending)).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+      expect(callApi).toHaveBeenCalledOnce();
+      await guest.finish();
+      const remaining = await send('ou_one', '还有哪些文档？');
+      expect(remaining.h).not.toBe(guest.h);
+      expect(remaining.input.content).toContain('本群未共享本地仓库');
+      await expect(remaining.query(list)).rejects.toThrow();
+      expect((await remaining.query(wiki)).spaces).toHaveLength(1);
+      await remaining.finish();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it.each([{ httpStatus: 429 }, { httpStatus: 400, code: 99991400 }])(
+    'stops queued Wiki calls on rate limit %j and retains project reads', async failure => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), 'im-reads-')));
+      try {
+        const { send, callApi } = groupReaderFixture([root]);
+        callApi.mockRejectedValueOnce(failure);
+        const guest = await send('ou_one', '红点规则');
+        const wiki = { source: 'wiki', action: 'list' };
+        const limited = await Promise.all([guest.query(wiki), guest.query(wiki)]);
+        expect(limited).toEqual([{ error: 'WIKI_RATE_LIMITED' }, { error: 'WIKI_RATE_LIMITED' }]);
+        expect(callApi).toHaveBeenCalledOnce();
+        expect((await guest.query({ source: 'project', action: 'list' })).repos).toHaveLength(1);
+        await guest.finish();
+        callApi.mockRejectedValueOnce({ httpStatus: 403, code: 99991672 });
+        const next = await send('ou_one', '重试');
+        expect(await next.query(wiki)).toEqual({ error: 'FEISHU_READ_PERMISSION_REQUIRED' });
+        await next.finish();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('preserves Wiki lookup when a shared folder goes offline and rejects inaccessible direct targets', async () => {
+    const { send, callApi } = groupReaderFixture([path.join(tmpdir(), 'absent-folder', 'project')]);
+    const guest = await send('ou_one', '项目和文档');
+    expect(await guest.query({ source: 'project', action: 'list' })).toEqual({ error: 'PROJECT_READ_UNAVAILABLE' });
+    for (const httpStatus of [403, 404, 410]) {
+      callApi.mockRejectedValueOnce({ httpStatus });
+      await expect(guest.query({ source: 'wiki', action: 'read', token: 'WikiPage0' })).rejects.toThrow('FEISHU_GUEST_DENIED');
+    }
+    expect((await guest.query({ source: 'wiki', action: 'list' })).spaces).toHaveLength(1);
+    await guest.finish();
+  });
+
+  it('reports an interrupted Codex guest query to the group and caller without replaying the request', async () => {
+    const { send, callApi, policy } = groupReaderFixture(['/work/client']);
+    delete policy.guestWiki;
+    const guest = await send('ou_one', '红点规则');
+    expect(guest.input.content).toContain('本群未共享知识库');
+    expect(guest.read).toBeTypeOf('function');
+    guest.h.emit({ type: 'error', data: {
+      isTerminal: true, reason: 'codex_reasoning_stalled', message: 'Please retry.',
+    } } as AgentEvent);
+    await expect(guest.terminal).resolves.toMatchObject({
+      kind: 'error', errorCode: 'codex_reasoning_stalled', text: expect.stringContaining('重新 @ 机器人'),
+    });
+    expect(mocks.im.sendText).toHaveBeenCalledOnce();
+    expect(mocks.im.sendText.mock.calls[0]![1]).toContain('模型推理停滞');
+    expect(guest.h.send).toHaveBeenCalledOnce();
+    expect(callApi).not.toHaveBeenCalled();
+    await expect(guest.read({ source: 'project', action: 'list' })).rejects.toThrow();
+  });
+
   it('passes only read-only Wiki references to a verified group member while leaving all agent tools disabled', async () => {
     const create = vi.mocked(getMaker().createSession);
     const original = create.getMockImplementation()!;
@@ -1250,7 +1517,9 @@ describe('turnRunner: connection handed to a companion bot', () => {
       isTerminal: true, reason: 'codex_reasoning_stalled', message: 'Please retry.',
     } } as AgentEvent);
     await vi.waitFor(() => expect(mocks.im.sendText).toHaveBeenCalledOnce());
-    expect(mocks.im.sendText.mock.calls[0]![1]).toContain('飞书知识库');
+    expect(mocks.im.sendText.mock.calls[0]![1]).toContain('模型推理停滞');
+    expect(mocks.im.sendText.mock.calls[0]![1]).toContain('重新 @ 机器人');
+    expect(mocks.im.sendText.mock.calls[0]![1]).not.toMatch(/权限|私人记忆/);
     expect(h.send).toHaveBeenCalledOnce();
   });
 

@@ -17047,6 +17047,8 @@
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
           "scope": {
+            "linked": "Linked local projects are private by default. Add folders and save to give this group read access.",
+            "choose": "Add {{path}} to this group’s read-only folders",
             "readOnly": "Read-only (repositories and cloud docs)",
             "hint": "Members allowed to ask can search files in the selected folders and new-format Feishu docs in the wiki. The entire group can see replies.",
             "local": "Local repositories (up to 12)",
@@ -18046,7 +18048,8 @@
           "rateLimitRetrying": "Rate limited. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "The model service is busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "The model service is busy. Retrying automatically…",
-          "feishuGuestReasoningStalled": "I stopped because this turn made no further progress. For Lark wiki searches or private memory updates, check that the tools are available in this chat. I can also review excerpts safe to share here.",
+          "feishuGuestPolicyChanged": "This group’s settings changed, so the request stopped. Mention the bot again to retry with the latest permissions.",
+          "feishuGuestReasoningStalled": "The model stopped making progress. Results may be incomplete. Mention the bot again and resend your question.",
           "overloadFailed": "⚠️ The model service is busy — the upstream has no capacity right now. Resend this message here to try again, or switch to another model in Cindy. (Clicking “Retry” in the desktop app also continues the session, but the result won’t come back to this message.)"
         },
         "openAiReconnect": "Reconnect ChatGPT under Settings → Providers → OpenAI in Cindy, then send a message here to continue.",

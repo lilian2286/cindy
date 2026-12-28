@@ -16994,6 +16994,8 @@
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
           "scope": {
+            "linked": "Proyek lokal yang ditautkan tidak dibagikan otomatis. Tambahkan folder dan simpan agar grup ini bisa membacanya.",
+            "choose": "Tambahkan {{path}} ke folder hanya baca grup ini",
             "readOnly": "Hanya baca (repositori dan dokumen cloud)",
             "hint": "Anggota yang boleh bertanya dapat mencari berkas di folder terpilih dan dokumen Feishu format baru di wiki. Seluruh grup dapat melihat balasan.",
             "local": "Repositori lokal (maksimal 12)",
@@ -17993,7 +17995,8 @@
           "rateLimitRetrying": "Permintaan terkena pembatasan laju. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Layanan model sedang sibuk. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "Layanan model sedang sibuk. Mencoba ulang otomatis…",
-          "feishuGuestReasoningStalled": "Proses terhenti karena tidak ada kemajuan. Untuk menelusuri wiki Lark atau memperbarui memori pribadi, pastikan alatnya tersedia di obrolan ini. Saya juga bisa meninjau kutipan yang aman dibagikan di sini.",
+          "feishuGuestPolicyChanged": "Pengaturan grup berubah dan permintaan dihentikan. Sebut bot lagi untuk mencoba dengan izin terbaru.",
+          "feishuGuestReasoningStalled": "Penalaran model terhenti. Hasilnya mungkin belum lengkap. Sebut bot lagi dan kirim ulang pertanyaan Anda.",
           "overloadFailed": "⚠️ Layanan model sedang sibuk — upstream tidak punya kapasitas saat ini. Kirim ulang pesan ini di sini untuk mencoba lagi, atau ganti ke model lain di Cindy. (Mengklik “Coba lagi” di aplikasi desktop juga melanjutkan tugasnya, tetapi hasilnya tidak akan kembali ke pesan ini.)"
         },
         "openAiReconnect": "Hubungkan lagi ChatGPT di Pengaturan → Penyedia → OpenAI di Cindy, lalu kirim pesan di sini untuk melanjutkan.",

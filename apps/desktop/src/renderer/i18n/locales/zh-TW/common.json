@@ -16941,6 +16941,8 @@
         "feishuEmpty": "尚未發現飛書群組。將機器人加入群組後再重新載入。",
         "feishuPolicy": {
           "scope": {
+            "linked": "夥伴已關聯的本機專案不會自動共用。新增並儲存後，本群才能讀取所選目錄。",
+            "choose": "加入本群唯讀範圍 {{path}}",
             "readOnly": "唯讀（儲存庫與雲端文件）",
             "hint": "有提問權限的群組成員可查詢所選目錄中的檔案及知識庫中的新版飛書文件。所有群組成員都能看見回覆。",
             "local": "本機儲存庫（最多 12 個）",
@@ -17924,7 +17926,8 @@
           "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
-          "feishuGuestReasoningStalled": "本輪未能繼續，已停止處理。若要查詢飛書知識庫或寫入私人記憶，請先確認目前對話已連接相關工具。也可貼上適合在群組分享的片段讓我整理。",
+          "feishuGuestPolicyChanged": "本群設定已更新，本次請求已停止。請重新 @ 機器人發送問題，以最新權限查詢。",
+          "feishuGuestReasoningStalled": "模型推理停滯，本輪查詢已中斷，結果可能不完整。請重新 @ 機器人傳送原問題。",
           "overloadFailed": "⚠️ 模型服務繁忙：上游暫時沒有可用容量。請直接在這裡重發這則訊息重試，或在 Cindy 裡換一個模型。（在桌面端點「重試」也能繼續任務，但結果不會回到這則訊息裡。）"
         },
         "openAiReconnect": "請在 Cindy 設定 → 模型供應商 → OpenAI 中重新連線 ChatGPT，然後在這裡傳送訊息繼續。",

@@ -16950,6 +16950,8 @@
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
           "scope": {
+            "linked": "연결된 로컬 프로젝트는 자동으로 공유되지 않습니다. 폴더를 추가하고 저장하면 이 그룹에서 읽을 수 있습니다.",
+            "choose": "이 그룹의 읽기 전용 폴더에 {{path}} 추가",
             "readOnly": "읽기 전용(저장소 및 클라우드 문서)",
             "hint": "질문 권한이 있는 멤버는 선택한 폴더의 파일과 위키에 있는 새 형식의 Feishu 문서를 검색할 수 있습니다. 그룹 전체에 답변이 표시됩니다.",
             "local": "로컬 저장소(최대 12개)",
@@ -17924,7 +17926,8 @@
           "rateLimitRetrying": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중입니다({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다({{attempt}}/{{maxAttempts}})…",
           "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
-          "feishuGuestReasoningStalled": "더 이상 진행되지 않아 중단했습니다. Lark 위키 검색이나 개인 메모리 업데이트에 필요한 도구가 이 대화에서 사용 가능한지 확인해 주세요. 여기에서 공유해도 되는 내용을 붙여 넣으면 정리해 드릴게요.",
+          "feishuGuestPolicyChanged": "그룹 설정이 변경되어 요청을 중지했습니다. 최신 권한으로 검색하려면 봇을 다시 멘션하고 질문을 보내세요.",
+          "feishuGuestReasoningStalled": "모델 추론이 멈춰 결과가 불완전할 수 있습니다. 봇을 다시 멘션하고 질문을 다시 보내세요.",
           "overloadFailed": "⚠️ 모델 서비스가 혼잡합니다. 상위 서비스에 여유 용량이 없습니다. 여기서 이 메시지를 다시 보내 재시도하거나 Cindy에서 다른 모델로 바꿔 주세요. (데스크톱에서 “다시 시도”를 눌러도 작업은 이어지지만, 결과는 이 메시지로 돌아오지 않습니다.)"
         },
         "openAiReconnect": "Cindy의 설정 → 모델 제공자 → OpenAI에서 ChatGPT를 다시 연결한 후 여기에 메시지를 보내세요.",

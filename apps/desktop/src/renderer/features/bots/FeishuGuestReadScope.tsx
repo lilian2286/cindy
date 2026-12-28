@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { FolderPlus, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { FolderPlus, Plus, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { toast } from '@/lib/toast';
 import type { FeishuGroupBotPolicy, FeishuGroupBotPolicyPatch } from '../../../shared/botImConnection';
+import type { BotProjectOption } from '../../../shared/botWorkbench';
 import { useBotTranslation } from './botPronounContext';
 
 type WikiMode = 'inherit' | 'off' | 'selected' | 'all';
@@ -16,9 +17,11 @@ function sameSelection(a: readonly string[], b: readonly string[]) {
 }
 
 export function FeishuGuestReadScope({
+  botId,
   policy,
   onSave,
 }: {
+  botId: string;
   policy: FeishuGroupBotPolicy;
   onSave: (patch: FeishuGroupBotPolicyPatch) => Promise<void>;
 }) {
@@ -30,6 +33,20 @@ export function FeishuGuestReadScope({
     : policy.guestWikiMode ?? 'inherit';
   const currentIds = spaces && spaces !== 'all' ? spaces : [];
   const [roots, setRoots] = useState(currentRoots);
+  const [linked, setLinked] = useState<BotProjectOption[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  useEffect(() => {
+    let current = true;
+    const projects = window.electronAPI.localDb?.bots?.projects;
+    if (!projects || !botId) return;
+    void projects.list(botId).then(options => {
+      if (current) setLinked(options.filter(item => item.linked && item.available && !item.deviceId));
+    }).catch(() => {
+      if (current) setLoadFailed(true);
+    });
+    return () => { current = false; };
+  }, [botId]);
+  const suggestions = linked.filter(item => !roots.includes(item.path));
   const [mode, setMode] = useState<WikiMode>(currentMode);
   const [draft, setDraft] = useState(currentIds.join(', '));
   const [busy, setBusy] = useState<'picking' | 'saving' | null>(null);
@@ -97,6 +114,23 @@ export function FeishuGuestReadScope({
       )) : (
         <p className="text-12 text-[var(--text-secondary)]">{t('bots.channels.groups.feishuPolicy.scope.empty')}</p>
       )}
+      {loadFailed ? <p className="text-12 text-[var(--text-secondary)]">{t('bots.projects.failed')}</p> : null}
+      {suggestions.length > 0 ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="text-12 text-[var(--text-secondary)]">{t('bots.channels.groups.feishuPolicy.scope.linked')}</p>
+          {suggestions.map(project => (
+            <div key={project.id} className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 font-mono text-12 [overflow-wrap:anywhere]" dir="auto">{project.path}</span>
+              <Button variant="secondary" compact size="xs" disabled={!!busy || roots.length >= 12}
+                aria-label={t('bots.channels.groups.feishuPolicy.scope.choose', { path: project.path })}
+                onClick={() => setRoots([...roots, project.path])}>
+                <Plus size={14} aria-hidden />
+                {t('bots.channels.groups.feishuPolicy.scope.add')}
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <FormField
         label={t('bots.channels.groups.feishuPolicy.scope.wiki')}
         hint={mode === 'inherit' && currentMode === 'inherit' ? t('bots.channels.groups.feishuPolicy.scope.inherited', {

@@ -16950,6 +16950,8 @@
         "feishuEmpty": "No Feishu groups discovered yet. Add the bot to a group, then reload.",
         "feishuPolicy": {
           "scope": {
+            "linked": "連携済みのローカルプロジェクトは自動共有されません。フォルダを追加して保存すると、このグループで読み取れます。",
+            "choose": "{{path}} をこのグループの読み取り専用フォルダに追加",
             "readOnly": "読み取り専用（リポジトリとクラウド文書）",
             "hint": "質問権限のあるメンバーは、選択したフォルダーのファイルや Wiki 内の新形式の Feishu ドキュメントを検索できます。返信はグループ全員に表示されます。",
             "local": "ローカルリポジトリ（最大 12 件）",
@@ -17924,7 +17926,8 @@
           "rateLimitRetrying": "リクエストがレート制限を受けました。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "モデルサービスが混雑しています。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
-          "feishuGuestReasoningStalled": "処理が進まないため停止しました。Lark の Wiki の検索や個人メモリの更新に必要なツールがこのチャットで利用できるか確認してください。ここで共有できる抜粋を貼り付けていただければ整理できます。",
+          "feishuGuestPolicyChanged": "グループ設定が変更されたため、リクエストを停止しました。最新の権限で検索するには、ボットにもう一度メンションして質問してください。",
+          "feishuGuestReasoningStalled": "モデルの推論が停止しました。結果が不完全な可能性があります。ボットをもう一度メンションして元の質問を再送してください。",
           "overloadFailed": "⚠️ モデルサービスが混雑しています。上流に空き容量がありません。ここでこのメッセージを再送して再試行するか、Cindy で別のモデルに切り替えてください。（デスクトップ版で「再試行」を押してもタスクは続行できますが、結果はこのメッセージには戻りません。）"
         },
         "openAiReconnect": "Cindy の設定 → プロバイダー → OpenAI で ChatGPT に再接続し、このチャットにメッセージを送信してください。",

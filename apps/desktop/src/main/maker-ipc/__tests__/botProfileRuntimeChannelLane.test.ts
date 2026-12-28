@@ -13,6 +13,7 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 } }, tx: async (_name: string, payload: { snapshot: { resolvedJson: string } }) => { state.snapshots.push(payload.snapshot); } }) }));
 
 import { handlePluginTaskRequest } from '../../cindy-brain/taskSlot.js';
+import * as ownerContext from '../../ownerContext.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import * as store from '../../im/shared/pluginImConnectionStoreCore.js';
 import { pluginImStorageRoute, readPluginImGroupPolicy } from '../pluginImTaskAdmissionCore.js';
@@ -49,6 +50,50 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
+  it.each(['codex', 'pi', 'claude-code'] as const)('hydrates explicit guest sources without private tools on %s', async agentKind => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'feishu-lane-'));
+    const location = vi.spyOn(ownerContext, 'ownerScopedPath').mockReturnValue(root);
+    try {
+      const binding = { appId: 'cli_demo', chatId: 'oc_team', companionId: 'bot' };
+      const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY,
+        guestProjects: { ...binding, roots: ['/work/client', '/work/server'] },
+        guestWiki: { ...binding, spaces: 'all' as const } };
+      const turn = resolveFeishuGroupTurn({ policy, senderId: 'ou_one', sessionId: 'lane', isOwner: false, feishuCompanion: binding });
+      const route = 'im:feishu:cli_demo:g:oc_team';
+      const opts: MakerSessionCreateOpts = {
+        id: 'lane', agentKind, model: 'm', workingDir: '/private', resumeSessionId: 'private-thread',
+        extraDirs: ['/private'], writableDirs: ['/private'], permissionMode: 'bypassPermissions',
+      };
+      const privateCatalog = vi.fn(async () => []);
+      seed('channel', route, { projectMode: true, memory: true, mcpMode: 'inherit', skills: ['private'] });
+      await createFeishuGroupRuntime({
+        sessionId: 'lane', companionId: 'bot', policy, turn,
+        scope: { channel: 'feishu', chatKind: 'group', botId: binding.appId, chatId: binding.chatId, respondent: 'ou_one',
+          threadId: '', laneUserId: 'g/oc_team', triggerMessageId: 'trigger', companion: true, requesterIsOwner: false, im: {} as never,
+          assertCurrent: vi.fn(), readGroupPolicy: () => policy },
+      }, async () => {
+        await hydrateBotProfileRuntime(opts, {
+          readChannelGroupPolicy, listLinkedProjectDirs: privateCatalog, listSkills: privateCatalog, listMcpServers: privateCatalog,
+        }, { persistSnapshot: false });
+        noteFeishuGroupRuntimeStarted('lane');
+        return { id: 'lane', workDir: opts.workingDir, readOnlyTools: opts.readOnlyTools } as import('@cindy/maker-core').Session;
+      });
+      expect(turn.sendOptions.toolsDisabled).toBe(true);
+      expect(!!opts.feishuGuestRead).toBe(agentKind === 'codex');
+      expect(!!opts.readOnlyTools).toBe(agentKind === 'codex');
+      expect(opts.botRuntimeProfile).toBeTruthy();
+      expect(opts).toMatchObject({ workspaceKind: 'dialogue', permissionMode: 'ask', makerMemoryEnabled: false,
+        extraDirs: [], writableDirs: [] });
+      expect(path.dirname(opts.workingDir)).toBe(path.join(root, 'chat-workspaces'));
+      expect(prompt(opts)).not.toMatch(/\/private|\/work\/client|\/work\/server|send_to_session/);
+      expect(privateCatalog).not.toHaveBeenCalled();
+      if (agentKind === 'codex') expect(opts.resumeSessionId).toBeUndefined();
+    } finally {
+      location.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('hydrates the Feishu persona only for the verified group session and project', async () => {
     const projectDir = process.cwd();
     const policy = { ...DEFAULT_FEISHU_GROUP_BOT_POLICY, whoCanAsk: 'trusted' as const, trustedMemberIds: ['member'],

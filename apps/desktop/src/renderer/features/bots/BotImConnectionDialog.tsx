@@ -323,6 +323,7 @@ export function BotImConnectionDialog({
               botImConnectionGroupsSupported(api) ? (
                 <ConnectionGroups
                   api={api}
+                  botId={connection.botId}
                   channel={connection.channel}
                   allowReadScope={!deviceId && connection.service !== 'lark'}
                   connectionId={connection.id}
@@ -402,6 +403,7 @@ export function BotImConnectionDialog({
 
 function ConnectionGroups({
   api,
+  botId,
   channel,
   allowReadScope,
   connectionId,
@@ -409,6 +411,7 @@ function ConnectionGroups({
   refreshVersion,
 }: {
   api: BotImConnectionApi | null;
+  botId: string;
   channel: BotImChannel;
   allowReadScope: boolean;
   connectionId: string;
@@ -591,6 +594,7 @@ function ConnectionGroups({
               <Collapse open={isExpanded} inert={!isExpanded}>
                 {isExpanded ? (
                   <FeishuGroupPolicyEditor
+                    botId={botId}
                     group={group}
                     allowReadScope={allowReadScope}
                     policy={policy}
@@ -699,12 +703,14 @@ function FeishuConnectionAdmins({
 }
 
 function FeishuGroupPolicyEditor({
+  botId,
   group,
   allowReadScope,
   policy,
   onSave,
 }: {
   group: BotImConnectionGroup;
+  botId: string;
   allowReadScope: boolean;
   policy: FeishuGroupBotPolicy;
   onSave: (patch: FeishuGroupBotPolicyPatch) => Promise<void>;
@@ -802,7 +808,8 @@ function FeishuGroupPolicyEditor({
       </FormField>
       {allowReadScope && policy.guestPermission === 'read-only-project' ? (
         <FeishuGuestReadScope
-          key={JSON.stringify([policy.projectDir, policy.guestProjects?.roots, policy.guestWikiMode, policy.guestWiki?.spaces])}
+          key={JSON.stringify([botId, group.chatId, policy.projectDir, policy.guestProjects?.roots, policy.guestWikiMode, policy.guestWiki?.spaces])}
+          botId={botId}
           policy={policy}
           onSave={onSave}
         />
