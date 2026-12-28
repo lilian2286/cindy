@@ -511,7 +511,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   async sendText(
     userId: string,
     text: string,
-    opts?: { threadTs?: string; fallbackOpenerId?: string },
+    opts?: { threadTs?: string; fallbackOpenerId?: string; replyToMessageId?: string },
   ): Promise<{ messageId: string }> {
     return this.sendWithDeferredOpenerConsume(
       userId,
@@ -545,7 +545,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+    opts?: { threadTs?: string; replyToMessageId?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }

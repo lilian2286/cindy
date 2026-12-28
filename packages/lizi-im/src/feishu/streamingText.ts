@@ -640,7 +640,7 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+  opts?: { threadTs?: string; replyToMessageId?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const assertCurrent = opts?.verifyGroupTopic;
@@ -659,12 +659,14 @@ export async function start(
     const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
   }
+  const trigger = !target?.threadTs && !decodeLaneUserId(openId)?.threadId ? opts?.replyToMessageId : undefined;
+  const pinned = trigger ? advanceRoundAnchor(openId, trigger) : null;
   if (resultOnly) {
-    const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
+    const pin = pinned ?? (lane?.threadId ? null : advanceRoundAnchor(openId));
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
   const deps = personalDeps(openId, target, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
+  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), pinned ? { ...target, replyTo: pinned } : target);
   return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 

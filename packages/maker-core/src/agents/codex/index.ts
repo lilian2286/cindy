@@ -9262,6 +9262,34 @@ assertRouteCurrent();
 
     const currentUpstreamIdleTimeoutMs = () =>
       resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, currentWireEffort() ?? mutableEffort);
+    const reasoningBurstLimit = 256;
+    const reasoningWindowMs = 60_000;
+    let reasoningTurnId: string | null = null;
+    const reasoningCompletions = new Map<string, number>();
+
+    function interruptReasoningBurst(turnId: string, item: { type: string; id?: string }): boolean {
+      if (turnId !== currentTurnId || !isTurnInFlight) return false;
+      if (reasoningTurnId !== turnId || item.type !== 'reasoning' || pendingToolItemIds.size) {
+        reasoningCompletions.clear();
+        reasoningTurnId = turnId;
+      }
+      if (item.type !== 'reasoning' || pendingToolItemIds.size || !item.id || reasoningCompletions.has(item.id)) return false;
+      const now = Date.now();
+      reasoningCompletions.set(item.id, now);
+      if (reasoningCompletions.size < reasoningBurstLimit) return false;
+      const oldest = reasoningCompletions.entries().next().value!;
+      reasoningCompletions.delete(oldest[0]);
+      if (now - oldest[1] > reasoningWindowMs) return false;
+      reasoningCompletions.clear();
+      interruptTurnForProviderFailure({
+        reason: 'codex_reasoning_stalled',
+        timeoutMs: reasoningWindowMs,
+        logLabel: 'codex reasoning burst without progress — interrupting current turn',
+        message: 'Codex repeatedly produced reasoning without a reply or tool call. The turn was stopped. Please retry.',
+      });
+      return true;
+    }
+
     const pendingToolItemIds = new Set<string>();
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
@@ -9755,8 +9783,9 @@ assertRouteCurrent();
       const timeoutReason = opts?.reason ?? 'upstream_response_idle_timeout';
       const isModelRejection = opts?.modelRejectionError !== undefined;
       const isCapacityStall = timeoutReason === UPSTREAM_OVERLOAD_REASON;
+      const isReasoningStall = timeoutReason === 'codex_reasoning_stalled';
       const deferTurnCleanupUntilInterrupt =
-        isModelRejection || isCapacityStall || timeoutReason === 'codex_reconnect_stalled' ||
+        isModelRejection || isCapacityStall || isReasoningStall || timeoutReason === 'codex_reconnect_stalled' ||
         timeoutReason === 'upstream_response_idle_timeout';
       if (deferTurnCleanupUntilInterrupt && !pendingTurnId && turnId) {
         reconnectStallCleanupTurnId = turnId;
@@ -9787,12 +9816,12 @@ assertRouteCurrent();
             'You can send the next message to continue.'),
         isTerminal: true,
         ...(isModelRejection ? { willRetry: false } : {
-          ...(isCapacityStall ? { willRetry: false } : {}),
+          ...(isCapacityStall || isReasoningStall ? { willRetry: false } : {}),
           idleMs, lastEventType: upstreamIdleLastEventType, msSinceLastEvent: msSinceLast,
         }),
       };
       const deferTimeoutError =
-        (isModelRejection || isCapacityStall || timeoutReason === 'codex_reconnect_stalled') &&
+        (isModelRejection || isCapacityStall || isReasoningStall || timeoutReason === 'codex_reconnect_stalled') &&
         !pendingTurnId && !!turnId;
       const interruptedSend = overloadRetry;
       let timeoutEmitted = false;
@@ -13240,6 +13269,7 @@ assertRouteCurrent();
           discardPendingSpawnLineageIds(reservedChildThreadIds);
           return;
         }
+        if (interruptReasoningBurst(params.turnId, params.item)) return;
         if (collabTerminalKey) handledCollabTerminalItemIds.add(collabTerminalKey);
         if (params.item.type === 'userMessage' && blockedAsyncQuestionItemsByTurn.get(params.turnId)?.reported
           && isOrcaQuestionPolicyEcho(params.item.content)) return;

@@ -435,6 +435,28 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it.each([false, true])('pins a group turn after a skipped input and preserves later inputs (resultOnly=%s)', async (resultOnly) => {
+    const lane = 'g/oc_skipped';
+    outbound.pushReplyAnchor(lane, 'om_stopped');
+    outbound.pushReplyAnchor(lane, 'om_current');
+    outbound.pushReplyAnchor(lane, 'om_next');
+    const handle = await start(lane, 'working', { replyToMessageId: 'om_current' }, { resultOnly });
+    await handle.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_current' } }));
+    await outbound.sendCardRaw(lane, {});
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_next' } }));
+  });
+
+  it('never quotes a different queued message when the trigger is unavailable', async () => {
+    const lane = 'g/oc_missing';
+    outbound.pushReplyAnchor(lane, 'om_other');
+    await outbound.sendText(lane, 'error', { replyToMessageId: 'om_unavailable' });
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).toHaveBeenCalledOnce();
+    await outbound.sendText(lane, 'error', { replyToMessageId: 'om_other' });
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_other' } }));
+  });
+
   it('result-only group rounds reply to their own trigger messages', async () => {
     outbound.pushReplyAnchor('g/oc_g', 'om_q1');
     const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });

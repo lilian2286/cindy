@@ -772,14 +772,21 @@ export function createTurnRunner(
     }
   }
 
+  function flatGroupReply(turn: TurnState) {
+    const lane = channel === 'feishu' ? decodeFeishuLaneUserId(turn.userId) : null;
+    return lane && !lane.threadId && turn.userMessageId ? { replyToMessageId: turn.userMessageId } : {};
+  }
+
   function sendTextClaimingOpener(
     userId: string,
     text: string,
     threadTs: string | undefined,
+    turn?: TurnState,
   ): Promise<{ messageId: string }> {
     const fallbackOpenerId = richIm?.takeNotedFallbackOpenerId?.(userId, 'markdown');
     return im.sendText(userId, text, {
       threadTs,
+      ...(turn ? flatGroupReply(turn) : {}),
       ...(fallbackOpenerId ? { fallbackOpenerId } : {}),
     });
   }
@@ -5421,6 +5428,7 @@ export function createTurnRunner(
               ? patchedCardHandle(turn.outputCardMessageId)
               : await output.im.startStreamingText(turn.userId, undefined, {
                   threadTs: turn.scopeKey,
+                  ...flatGroupReply(turn),
                   ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
                 });
         turn.streamingHandle = handle;
@@ -6199,7 +6207,7 @@ export function createTurnRunner(
           });
         } else {
           if (fallbackText.trim()) {
-            await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey });
+            await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey, ...flatGroupReply(turn) });
           }
           await sendTurnMediaFiles(turn);
         }
@@ -6311,7 +6319,7 @@ export function createTurnRunner(
               ? ((await output.im.consumePendingOpenerCard?.(userId, errorText)) ?? false)
               : false;
           if (!consumed) {
-            await sendTextClaimingOpener(userId, errorText, turn.scopeKey);
+            await sendTextClaimingOpener(userId, errorText, turn.scopeKey, turn);
           }
           await sendTurnMediaFiles(turn);
         }

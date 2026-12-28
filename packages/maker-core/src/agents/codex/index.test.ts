@@ -36335,6 +36335,37 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('interrupts only dense consecutive distinct reasoning items without progress', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(
+        new CodexAgent(createDeps()), 'session-reasoning-burst',
+      );
+      const turn = { threadId: 'start-thread-id', turnId: 'turn-1' };
+      const reason = (id: number) => handlers.itemCompleted!({
+        ...turn, item: { id: String(id), type: 'reasoning', summary: [], content: [] },
+      });
+      for (let i = 0; i < 255; i++) reason(i);
+      reason(254);
+      await vi.advanceTimersByTimeAsync(60_001);
+      reason(255);
+      handlers.itemCompleted!({ ...turn, item: { type: 'agentMessage', id: 'reply', text: 'Checking' } });
+      for (let i = 256; i < 511; i++) reason(i);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(0);
+      reason(511);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reasoning_stalled', isTerminal: true }),
+      }));
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('首次重连提示后 120s 无进展 → 收口为 codex_reconnect_stalled', async () => {
     vi.useFakeTimers();
     try {

@@ -598,7 +598,7 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
   return { kind: 'chat_id', id: lane.chatId };
 }
 
-export function advanceRoundAnchor(userId: string): ReplyPin | null {
+export function advanceRoundAnchor(userId: string, triggerId?: string): ReplyPin | null {
   const lane = decodeLaneUserId(userId);
   if (!lane) return null;
   const state = S().laneAnchors.get(userId) ?? {
@@ -608,6 +608,16 @@ export function advanceRoundAnchor(userId: string): ReplyPin | null {
     inThreadReply: false,
   };
   S().laneAnchors.set(userId, state);
+  if (triggerId && !lane.threadId) {
+    const index = state.queue.indexOf(triggerId);
+    if (index < 0 && state.held !== triggerId) return { chatId: lane.chatId };
+    if (index >= 0) state.queue.splice(0, index + 1);
+    state.held = triggerId;
+    delete state.heldOpenerTrigger;
+    state.quotedHeld = true;
+    state.inThreadReply = false;
+    return { messageId: triggerId, replyInThread: false };
+  }
   if (state.queue.length === 0) {
     if (lane.threadId) {
       return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : { topicBefore: Date.now() };
@@ -1029,8 +1039,10 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
-  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+export async function sendText(userId: string, text: string, opts?: { threadTs?: string; replyToMessageId?: string }): Promise<{ messageId: string }> {
+  const pin = opts?.replyToMessageId && !opts.threadTs && !decodeLaneUserId(userId)?.threadId
+    ? advanceRoundAnchor(userId, opts.replyToMessageId) : null;
+  return withSendTarget(userId, pin ? { ...opts, replyTo: pin } : opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
 export interface FeishuProactiveTextOptions {
